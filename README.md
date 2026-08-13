@@ -17,29 +17,29 @@ No Windows 11, a janela Qt usa cantos, moldura escura e sombra fornecidos pelo D
 
 ## Estrutura principal
 
-- [app.py](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/app.py): app Python da paleta
-- [bridge.js](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/bridge.js): worker CEP headless
-- [scripts/host.jsx](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/scripts/host.jsx): logica ExtendScript / QE DOM
-- [CSXS/manifest.xml](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/CSXS/manifest.xml): manifesto CEP
-- [template_project](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/template_project): assets de template e favoritos
-- [data](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/data): arquivos gerados em runtime
+- [app.py](app.py): app Python da paleta
+- [bridge.js](bridge.js): worker CEP headless
+- [scripts/host.jsx](scripts/host.jsx): logica ExtendScript / QE DOM
+- [CSXS/manifest.xml](CSXS/manifest.xml): manifesto CEP
+- [template_project](template_project): assets de template e favoritos
+- `data/` na extensao CEP instalada: arquivos gerados em runtime
 
 ## Requisitos
 
 - Adobe Premiere Pro
 - Python 3
-- dependencias em [requirements.txt](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/requirements.txt)
+- dependencias em [requirements.txt](requirements.txt)
 
 ## Instalacao beta / release
 
 - O caminho recomendado para testers e usuarios finais e gerar um instalador `.exe`.
-- A estrutura de build fica em [packaging](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/packaging).
-- [packaging/build_release.ps1](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/packaging/build_release.ps1) empacota o app com PyInstaller e gera o setup com Inno Setup.
+- A estrutura de build fica em [packaging](packaging).
+- [packaging/build_release.ps1](packaging/build_release.ps1) empacota o app com PyInstaller e gera o setup com Inno Setup.
 - O instalador final copia a extensao para `%APPDATA%/Adobe/CEP/extensions/EffectPalette`, cria atalhos e usa `FX.palette.exe` sem terminal aberto.
 - O instalador tambem habilita `PlayerDebugMode` para CEP no usuario atual, evitando configuracao manual no Regedit durante a beta.
 - O instalador configura de forma nao destrutiva os comandos auxiliares de Nest/Labels no perfil de teclado do Premiere, cria backup do `.kys`, preserva configuracoes em upgrades e oferece inicializacao com o Windows para atalhos globais/Stream Deck.
-- O antigo [installer/install_beta.ps1](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/installer/install_beta.ps1) fica apenas como fallback tecnico interno.
-- Mais detalhes em [packaging/README_BUILD.md](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/packaging/README_BUILD.md).
+- O antigo [installer/install_beta.ps1](installer/install_beta.ps1) fica apenas como fallback tecnico interno.
+- Mais detalhes em [packaging/README_BUILD.md](packaging/README_BUILD.md).
 
 ## Estado atual
 
@@ -51,7 +51,7 @@ No Windows 11, a janela Qt usa cantos, moldura escura e sombra fornecidos pelo D
 - `Adjustment Layer` por template: funcionando
 - sequencias do projeto: funcionando com reconstrucao do conteudo interno em muitos casos reais
 - presets animados em `Adjustment Layer` e imagens: funcionando via helper clip temporario + clonagem de componentes/keyframes
-- `Nest` unificado: configuracao inline na propria paleta para escolher `Automatico`, `Premiere` ou `API da extensao`
+- `Nest` unificado com roteamento automatico entre o comando nativo do Premiere e a API da extensao
 - o modo automatico prefere a API para audio em varias faixas e o Premiere para selecoes simples
 - no modo Premiere, a extensao preenche e confirma automaticamente a janela nativa de nome
 - Nests recebem nome `FXN-001`, `FXN-002`... (ou nome personalizado) e sao movidas para `Nested Sequences`
@@ -67,7 +67,7 @@ No Windows 11, a janela Qt usa cantos, moldura escura e sombra fornecidos pelo D
 
 ## App em segundo plano
 
-- [EffectPalette.pyw](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/EffectPalette.pyw) inicia o app sem janela de prompt quando usado com `pythonw`.
+- [EffectPalette.pyw](EffectPalette.pyw) inicia o app sem janela de prompt quando usado com `pythonw`.
 - Quando `pystray` e `Pillow` estao instalados, o app aparece na system tray.
 - A tray permite abrir a paleta, abrir debug, gerar relatorio beta, abrir a pasta de relatorios e encerrar o app.
 
@@ -79,7 +79,7 @@ No Windows 11, a janela Qt usa cantos, moldura escura e sombra fornecidos pelo D
 
 ## Templates
 
-- A configuracao da `Adjustment Layer` por template fica em [data/generic_item_templates.json](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/data/generic_item_templates.json)
+- A configuracao da `Adjustment Layer` por template fica em [data/generic_item_templates.json](data/generic_item_templates.json)
 - `projectPath` pode ser relativo a pasta da extensao
 - o `template_project` tambem pode conter favoritos customizados no bin `FX.palette_Favorites`
 
@@ -90,7 +90,28 @@ No Windows 11, a janela Qt usa cantos, moldura escura e sombra fornecidos pelo D
   - `Full`: `Python + UXP` para Premiere Pro `25.6+`
   - `Lite`: `Python + CEP` para versoes antigas
 
-A separacao entre produto, executor CEP e o futuro executor UXP esta documentada em [ARCHITECTURE.md](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/ARCHITECTURE.md).
+A separacao entre produto, executor CEP e o futuro executor UXP esta documentada em [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Aliases
+
+Abra **Configuracoes > Aliases** para criar nomes curtos que funcionam na busca e no catalogo de atalhos. O alvo usa a mesma consulta aceita pela paleta, incluindo comandos de Label e Nest.
+
+Exemplos:
+
+- `blur` -> `Gaussian Blur`
+- `ninho` -> `Nest`
+- `vermelho` -> `L Red`
+
+Aliases ignoram diferencas entre maiusculas, minusculas e acentos. Duplicatas, destinos inexistentes e ciclos entre aliases sao recusados ao salvar. Internamente, eles ficam em `settings.json`:
+
+```json
+{
+  "aliases": [
+    {"alias": "blur", "target": "Gaussian Blur"},
+    {"alias": "vermelho", "target": "L Red"}
+  ]
+}
+```
 
 ## Custom keyboard shortcuts and Stream Deck
 

@@ -179,6 +179,82 @@ def save_app_preferences(*, animations: bool) -> None:
     _save_settings_data(data)
 
 
+def load_alias_entries() -> list[dict[str, str]]:
+    raw_entries = _load_settings_data().get("aliases", [])
+    if not isinstance(raw_entries, list):
+        return []
+    entries = []
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            continue
+        alias = str(entry.get("alias", "")).strip()
+        target = str(entry.get("target", "")).strip()
+        if alias and target:
+            entries.append({"alias": alias, "target": target})
+    return entries
+
+
+def validate_alias_entries(entries: list[dict]) -> list[str]:
+    errors: list[str] = []
+    aliases: dict[str, tuple[int, str]] = {}
+    for row, entry in enumerate(entries, 1):
+        alias = str(entry.get("alias", "")).strip()
+        target = str(entry.get("target", "")).strip()
+        if not alias and not target:
+            continue
+        if not alias or not target:
+            errors.append(f"Row {row}: alias and target are required")
+            continue
+        normalized = normalize_search_text(alias)
+        if normalized in aliases:
+            errors.append(f"Rows {aliases[normalized][0]} and {row}: duplicate alias")
+            continue
+        aliases[normalized] = (row, target)
+
+    for normalized, (row, _target) in aliases.items():
+        visited = {normalized}
+        current = normalized
+        while current in aliases:
+            next_target = normalize_search_text(aliases[current][1])
+            if next_target in visited:
+                errors.append(f"Row {row}: alias cycle detected")
+                break
+            visited.add(next_target)
+            current = next_target
+    return errors
+
+
+def save_alias_entries(entries: list[dict]) -> None:
+    cleaned = [
+        {"alias": str(entry.get("alias", "")).strip(), "target": str(entry.get("target", "")).strip()}
+        for entry in entries
+        if str(entry.get("alias", "")).strip() or str(entry.get("target", "")).strip()
+    ]
+    errors = validate_alias_entries(cleaned)
+    if errors:
+        raise ValueError("; ".join(errors))
+    data = _load_settings_data()
+    data["aliases"] = cleaned
+    _save_settings_data(data)
+
+
+def resolve_alias_query(query: str, entries: list[dict] | None = None) -> str:
+    """Resolve an exact alias, including safe alias chains, to its canonical query."""
+    aliases = {
+        normalize_search_text(entry.get("alias", "")): str(entry.get("target", "")).strip()
+        for entry in (entries if entries is not None else load_alias_entries())
+        if normalize_search_text(entry.get("alias", "")) and str(entry.get("target", "")).strip()
+    }
+    resolved = query.strip()
+    visited: set[str] = set()
+    while True:
+        normalized = normalize_search_text(resolved)
+        if normalized in visited or normalized not in aliases:
+            return resolved
+        visited.add(normalized)
+        resolved = aliases[normalized]
+
+
 def startup_registry_enabled() -> bool:
     if not IS_WINDOWS or winreg is None:
         return False
@@ -1337,6 +1413,16 @@ def build_label_color_items(filter_text: str) -> list[dict]:
     return items
 
 
+def resolve_action_query_items(loader, query: str, *, limit: int = RESULT_LIMIT, alias_entries: list[dict] | None = None) -> tuple[dict, ...]:
+    """Resolve aliases and product commands to the same items used by search actions."""
+    resolved = resolve_alias_query(query, alias_entries)
+    label_filter = parse_label_command(resolved)
+    if label_filter is not None:
+        return tuple(build_label_color_items(label_filter)[:limit])
+    search_query, _category, _matched = parse_slash_command(resolved)
+    return tuple(loader.search(search_query, limit=limit).items)
+
+
 def normalize_search_text(value: str) -> str:
     ascii_value = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode("ascii")
     return re.sub(r"\s+", " ", ascii_value.lower()).strip()
@@ -1970,6 +2056,7 @@ class EffectsLoader:
 
     def search(self, query: str, *, type_filters: set[str] | None = None, limit: int = RESULT_LIMIT) -> SearchResultSet:
         snapshot = self.snapshot
+        query = resolve_alias_query(query)
         normalized_query = normalize_search_text(query)
         if not normalized_query:
             return SearchResultSet(items=(), match_infos=(), total_count=0, visible_count=0, query="")
@@ -2215,11 +2302,11 @@ def execute_configured_hotkey_action(palette, action: dict) -> bool:
         query = str(action.get("query", "")).strip()
         if not query:
             return False
-        result = palette.loader.search(query, limit=1)
-        if not result.items:
+        items = resolve_action_query_items(palette.loader, query, limit=1)
+        if not items:
             beta_report.write_event("custom_hotkey_action_failed", {"type": action_type, "reason": "not_found", "query": query})
             return False
-        effect = dict(result.items[0])
+        effect = dict(items[0])
         if effect.get("action") == "nest":
             effect.update({"nestMode": resolve_nest_mode("auto"), "nestName": "", "nestBin": DEFAULT_NEST_BIN})
         if effect.get("type") in {"transition_video", "transition_audio"}:
@@ -3785,6 +3872,7 @@ class EffectPalette:
 
     def _resolve_query_state(self) -> tuple[str, SearchResultSet]:
         raw_query = self.search_var.get().strip()
+        raw_query = resolve_alias_query(raw_query)
         query, slash_category, matched = parse_slash_command(raw_query)
         if matched and slash_category != self._active_category:
             self._active_category = slash_category
@@ -5441,6 +5529,12 @@ if HAS_QT:
             for label in load_premiere_label_preferences():
                 self._append_action(str(label["name"]), self._text("Labels", "Labels"),
                                     {"type": "label", "labelIndex": int(label["labelIndex"])})
+            for alias in load_alias_entries():
+                self._append_action(
+                    alias["alias"], self._text("Aliases", "Aliases"),
+                    {"type": "apply_search", "query": alias["alias"]},
+                    self._text(f'Alvo: {alias["target"]}', f'Target: {alias["target"]}'),
+                )
 
             type_categories = {
                 "video": self._text("Efeitos de vídeo", "Video effects"),
@@ -5780,6 +5874,34 @@ if HAS_QT:
             shortcut_layout.addStretch(1)
             self.tabs.addTab(shortcuts, self._text("Atalhos", "Shortcuts"))
 
+            aliases = QtWidgets.QWidget()
+            self.aliases_tab = aliases
+            aliases_layout = QtWidgets.QVBoxLayout(aliases)
+            aliases_layout.setContentsMargins(18, 18, 18, 18)
+            aliases_layout.addWidget(QtWidgets.QLabel(self._text(
+                "Crie nomes curtos para efeitos, presets, Labels e ações. O alvo usa a mesma consulta da busca.",
+                "Create short names for effects, presets, Labels, and actions. The target uses the same search query.",
+            )))
+            self.aliases_table = QtWidgets.QTableWidget(0, 2)
+            self.aliases_table.setHorizontalHeaderLabels((self._text("Alias", "Alias"), self._text("Alvo", "Target")))
+            self.aliases_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            self.aliases_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            self.aliases_table.verticalHeader().setVisible(False)
+            self.aliases_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+            for entry in load_alias_entries():
+                self._append_alias_row(entry["alias"], entry["target"])
+            aliases_layout.addWidget(self.aliases_table, 1)
+            alias_buttons = QtWidgets.QHBoxLayout()
+            add_alias = QtWidgets.QPushButton(self._text("Adicionar alias", "Add alias"))
+            remove_alias = QtWidgets.QPushButton(self._text("Remover selecionado", "Remove selected"))
+            add_alias.clicked.connect(lambda: self._append_alias_row("", ""))
+            remove_alias.clicked.connect(self._remove_selected_aliases)
+            alias_buttons.addWidget(add_alias)
+            alias_buttons.addWidget(remove_alias)
+            alias_buttons.addStretch(1)
+            aliases_layout.addLayout(alias_buttons)
+            self.tabs.addTab(aliases, self._text("Aliases", "Aliases"))
+
             diagnostics = QtWidgets.QWidget()
             diagnostics_layout = QtWidgets.QVBoxLayout(diagnostics)
             diagnostics_layout.setContentsMargins(18, 18, 18, 18)
@@ -5821,11 +5943,37 @@ if HAS_QT:
                 QTabBar::tab:selected { background: #3541a5; }
                 QComboBox { background: #27272e; border: 1px solid #41414b; border-radius: 6px; padding: 7px; min-width: 240px; }
                 QTreeWidget { background: #202026; border: 1px solid #383841; border-radius: 6px; }
+                QTableWidget { background: #202026; border: 1px solid #383841; border-radius: 6px; gridline-color: #383841; }
                 QTreeWidget::item { padding: 6px; }
                 QHeaderView::section { background: #292930; padding: 7px; border: 0; }
                 QPushButton { background: #2c2c34; border: 1px solid #44444f; border-radius: 6px; padding: 8px 13px; }
                 QPushButton:hover { background: #393943; }
             """)
+
+        def _append_alias_row(self, alias: str, target: str):
+            row = self.aliases_table.rowCount()
+            self.aliases_table.insertRow(row)
+            self.aliases_table.setItem(row, 0, QtWidgets.QTableWidgetItem(alias))
+            self.aliases_table.setItem(row, 1, QtWidgets.QTableWidgetItem(target))
+            if not alias:
+                self.aliases_table.setCurrentCell(row, 0)
+                self.aliases_table.editItem(self.aliases_table.item(row, 0))
+
+        def _remove_selected_aliases(self):
+            rows = sorted({index.row() for index in self.aliases_table.selectedIndexes()}, reverse=True)
+            for row in rows:
+                self.aliases_table.removeRow(row)
+
+        def _alias_entries(self) -> list[dict]:
+            entries = []
+            for row in range(self.aliases_table.rowCount()):
+                alias_item = self.aliases_table.item(row, 0)
+                target_item = self.aliases_table.item(row, 1)
+                alias = alias_item.text().strip() if alias_item else ""
+                target = target_item.text().strip() if target_item else ""
+                if alias or target:
+                    entries.append({"alias": alias, "target": target})
+            return entries
 
         def _diagnostic_row(self, diagnostic: dict):
             healthy = diagnostic["healthy"]
@@ -5883,6 +6031,19 @@ if HAS_QT:
                 ))
 
         def _save(self):
+            alias_entries = self._alias_entries()
+            alias_errors = validate_alias_entries(alias_entries)
+            if not alias_errors:
+                for row, entry in enumerate(alias_entries, 1):
+                    if not resolve_action_query_items(self.palette.loader, entry["target"], limit=1, alias_entries=alias_entries):
+                        alias_errors.append(f'Row {row}: target not found ({entry["target"]})')
+            if alias_errors:
+                translated = []
+                for error in alias_errors:
+                    translated.append(error if CURRENT_LANGUAGE != "pt" else error.replace("Row", "Linha").replace("alias and target are required", "alias e alvo são obrigatórios").replace("duplicate alias", "alias duplicado").replace("alias cycle detected", "ciclo de aliases detectado").replace("target not found", "alvo não encontrado"))
+                QtWidgets.QMessageBox.warning(self, self._text("Verifique os aliases", "Check aliases"), "\n".join(translated))
+                self.tabs.setCurrentWidget(self.aliases_tab)
+                return
             previous_language = CURRENT_LANGUAGE
             selected_language = str(self.language_combo.currentData())
             if selected_language != previous_language:
@@ -5892,6 +6053,7 @@ if HAS_QT:
             save_nest_preferences("auto")
             animations = self.animations_check.isChecked()
             save_app_preferences(animations=animations)
+            save_alias_entries(alias_entries)
             self.palette.animations_enabled = animations
             startup_ok = set_startup_registry_enabled(self.startup_check.isChecked())
             if not startup_ok and IS_WINDOWS:
@@ -6256,6 +6418,7 @@ if HAS_QT:
         def _refresh_list(self):
             self._search_job = None
             raw_query = self.entry.text().strip()
+            raw_query = resolve_alias_query(raw_query)
             label_filter = parse_label_command(raw_query)
             if label_filter is not None:
                 items = tuple(build_label_color_items(label_filter))

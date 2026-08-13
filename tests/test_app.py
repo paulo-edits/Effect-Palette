@@ -456,3 +456,50 @@ def test_collect_diagnostics_reports_actionable_failures(tmp_path, monkeypatch):
     assert diagnostics["shortcut_profile"]["action"] == "open_shortcut_folder"
     assert diagnostics["global_shortcuts"]["details"] == "1/2 registered"
     assert diagnostics["executor"]["healthy"] is False
+
+
+def test_alias_settings_preserve_other_preferences(tmp_path, monkeypatch):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps({"language": "pt", "hotkeys": [{"name": "Test"}]}), encoding="utf-8")
+    monkeypatch.setattr(app, "SETTINGS_FILE", settings_file)
+
+    app.save_alias_entries([{"alias": "blur", "target": "Gaussian Blur"}])
+
+    saved = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert saved["language"] == "pt"
+    assert saved["hotkeys"] == [{"name": "Test"}]
+    assert app.load_alias_entries() == [{"alias": "blur", "target": "Gaussian Blur"}]
+
+
+def test_alias_resolution_supports_chains_and_normalization():
+    entries = [
+        {"alias": "desfoque rápido", "target": "blur"},
+        {"alias": "BLUR", "target": "Gaussian Blur"},
+    ]
+
+    assert app.resolve_alias_query("Desfoque Rapido", entries) == "Gaussian Blur"
+    assert app.resolve_alias_query("unmapped", entries) == "unmapped"
+
+
+def test_alias_validation_rejects_duplicates_incomplete_rows_and_cycles():
+    errors = app.validate_alias_entries([
+        {"alias": "blur", "target": "shake"},
+        {"alias": "BLUR", "target": "Gaussian Blur"},
+        {"alias": "shake", "target": "blur"},
+        {"alias": "missing", "target": ""},
+    ])
+
+    assert any("duplicate alias" in error for error in errors)
+    assert any("cycle" in error for error in errors)
+    assert any("required" in error for error in errors)
+
+
+def test_alias_action_query_resolves_label_commands(monkeypatch):
+    labels = ({"name": "Red", "type": "label_color", "labelIndex": 3},)
+    monkeypatch.setattr(app, "load_alias_entries", lambda: [{"alias": "red", "target": "L Red"}])
+    monkeypatch.setattr(app, "load_premiere_label_preferences", lambda: labels)
+    loader = type("Loader", (), {"search": lambda self, query, limit=1: None})()
+
+    items = app.resolve_action_query_items(loader, "red", limit=1)
+
+    assert items == labels
