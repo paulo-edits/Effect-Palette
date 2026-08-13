@@ -255,6 +255,63 @@ def resolve_alias_query(query: str, entries: list[dict] | None = None) -> str:
         resolved = aliases[normalized]
 
 
+def action_from_effect(effect: dict) -> dict | None:
+    """Convert a successful result payload into the stable product action schema."""
+    effect_type = str(effect.get("type", ""))
+    if effect_type == "label_color":
+        return {"type": "label", "labelIndex": int(effect.get("labelIndex", 0))}
+    if effect_type == "label_group_action":
+        return {"type": "select_label_group"}
+    if effect_type == "timeline_action" and effect.get("action") == "nest":
+        action = {"type": "nest"}
+        if str(effect.get("nestName", "")).strip():
+            action["name"] = str(effect["nestName"]).strip()
+        return action
+    name = str(effect.get("name", "")).strip()
+    if name and effect_type not in {"history_action", "project_item"}:
+        return {"type": "apply_search", "query": name}
+    return None
+
+
+def load_recent_actions() -> list[dict]:
+    raw = _load_settings_data().get("recentActions", [])
+    if not isinstance(raw, list):
+        return []
+    return [dict(entry) for entry in raw if isinstance(entry, dict) and isinstance(entry.get("action"), dict)][:MAX_RECENT_ACTIONS]
+
+
+def record_successful_action(effect: dict, *, confirmed_by: str) -> dict | None:
+    action = action_from_effect(effect)
+    if action is None:
+        return None
+    entry = {
+        "name": str(effect.get("name") or action.get("query") or action.get("type")),
+        "action": action,
+        "timestamp": time.time(),
+        "confirmedBy": confirmed_by,
+    }
+    action_key = json.dumps(action, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    recent = [
+        previous for previous in load_recent_actions()
+        if json.dumps(previous.get("action", {}), sort_keys=True, ensure_ascii=False, separators=(",", ":")) != action_key
+    ]
+    data = _load_settings_data()
+    data["recentActions"] = [entry, *recent][:MAX_RECENT_ACTIONS]
+    _save_settings_data(data)
+    return entry
+
+
+def last_successful_action() -> dict | None:
+    recent = load_recent_actions()
+    return dict(recent[0]["action"]) if recent else None
+
+
+def clear_recent_actions() -> None:
+    data = _load_settings_data()
+    data["recentActions"] = []
+    _save_settings_data(data)
+
+
 def startup_registry_enabled() -> bool:
     if not IS_WINDOWS or winreg is None:
         return False
@@ -341,6 +398,7 @@ STRINGS: dict[str, dict[str, str]] = {
     # Inline Nest configuration
     "nest_dialog_title": {"en": "Create Nest", "pt": "Criar Nest"},
     "timeline_action_nest": {"en": "Nest clips", "pt": "Aninhar clipes"},
+    "repeat_last_action": {"en": "Repeat last action", "pt": "Repetir ultima acao"},
     "nest_dialog_question": {"en": "Create a nested sequence", "pt": "Criar sequencia aninhada"},
     "nest_mode_label": {"en": "Method", "pt": "Metodo"},
     "nest_mode_auto": {"en": "Automatic", "pt": "Automatico"},
@@ -464,6 +522,7 @@ APPLY_STATUS_INITIAL_DELAY_MS = 40
 APPLY_STATUS_POLL_MS = 60
 APPLY_STATUS_TIMEOUT_MS = 5000
 APPLY_SUCCESS_CLOSE_DELAY_MS = 300
+MAX_RECENT_ACTIONS = 20
 HEADER_PAD_X = 14
 HEADER_PAD_Y = 10
 SEARCH_PAD_X = 14
@@ -515,6 +574,13 @@ TIMELINE_ACTIONS = [
         "category": "Timeline",
         "type": "timeline_action",
         "action": "nest",
+    },
+    {
+        "name": tr("repeat_last_action"),
+        "searchText": "Repeat last action Repetir ultima acao",
+        "category": "FX.palette",
+        "type": "history_action",
+        "action": "repeat_last_action",
     },
 ]
 
@@ -2289,6 +2355,25 @@ def execute_effect_through_adapter(palette, effect: dict) -> float:
     return adapter.execute(effect)
 
 
+def track_adapter_action_success(palette, effect: dict, timestamp: float) -> None:
+    """Record asynchronous CEP actions only after the bridge reports success."""
+    root = getattr(palette, "root", None)
+    if root is None or not hasattr(root, "after"):
+        return
+    deadline = time.monotonic() + (APPLY_STATUS_TIMEOUT_MS / 1000.0)
+
+    def poll():
+        status = read_bridge_status(timestamp)
+        if status == "done":
+            record_successful_action(effect, confirmed_by="cep")
+            return
+        if bridge_status_is_terminal(status) or time.monotonic() >= deadline:
+            return
+        root.after(APPLY_STATUS_POLL_MS, poll)
+
+    root.after(APPLY_STATUS_INITIAL_DELAY_MS, poll)
+
+
 def execute_configured_hotkey_action(palette, action: dict) -> bool:
     """Execute one configured action while preserving Premiere's selection/focus."""
     action_type = str(action.get("type", "")).strip().lower()
@@ -2309,6 +2394,10 @@ def execute_configured_hotkey_action(palette, action: dict) -> bool:
 
         palette.root.after(0, fill_search)
         return True
+
+    if action_type == "repeat_last_action":
+        previous = last_successful_action()
+        return execute_configured_hotkey_action(palette, previous) if previous else False
 
     if action_type == "nest":
         effect = dict(next((item for item in TIMELINE_ACTIONS if item.get("action") == "nest"), {}))
@@ -2354,9 +2443,11 @@ def execute_configured_hotkey_action(palette, action: dict) -> bool:
     if effect.get("type") == "timeline_action" and effect.get("action") == "nest":
         if effect.get("nestMode") == "premiere":
             return bool(palette._execute_timeline_action(effect))
-        execute_effect_through_adapter(palette, effect)
+        timestamp = execute_effect_through_adapter(palette, effect)
+        track_adapter_action_success(palette, effect, timestamp)
         return True
-    execute_effect_through_adapter(palette, effect)
+    timestamp = execute_effect_through_adapter(palette, effect)
+    track_adapter_action_success(palette, effect, timestamp)
     return True
 
 
@@ -4112,6 +4203,7 @@ class EffectPalette:
         self.entry.configure(state="normal")
         if bridge_status_is_success(status):
             self.status_label.config(text=tr("status_applied", name=effect_name))
+            record_successful_action(self._current_apply_effect, confirmed_by="cep")
             beta_report.write_event("apply_completed", {
                 "name": effect_name,
                 "status": status,
@@ -4185,6 +4277,7 @@ class EffectPalette:
                 if not sent:
                     send_debug_command("cancelNativeNestWatch")
                 else:
+                    record_successful_action(effect, confirmed_by="native_dispatch")
                     schedule_native_nest_dialog_confirmation(
                         self,
                         premiere_hwnd,
@@ -4221,10 +4314,12 @@ class EffectPalette:
 
         def focus_then_send():
             activate_window_handle_native(premiere_hwnd)
-            self.root.after(80, lambda: beta_report.write_event(
-                "timeline_action_dispatched",
-                {"action": "set_label", "label_index": label_index, "sent": send_native_shortcut(shortcut)},
-            ))
+            def dispatch():
+                sent = send_native_shortcut(shortcut)
+                beta_report.write_event("timeline_action_dispatched", {"action": "set_label", "label_index": label_index, "sent": sent})
+                if sent:
+                    record_successful_action(effect, confirmed_by="native_dispatch")
+            self.root.after(80, dispatch)
 
         self.root.after(CLOSE_ANIMATION_MS + 40, focus_then_send)
         return True
@@ -4236,6 +4331,11 @@ class EffectPalette:
             return
         effect = self.results_controller.selected_payload()
         if not effect:
+            return
+
+        if effect.get("type") == "history_action" and effect.get("action") == "repeat_last_action":
+            if execute_configured_hotkey_action(self, {"type": "repeat_last_action"}):
+                self.hide()
             return
 
         if effect.get("type") == "timeline_action" and effect.get("action") == "nest":
@@ -5560,6 +5660,7 @@ if HAS_QT:
             system_category = "FX.palette"
             self._append_action(self._text("Abrir FX.palette", "Open FX.palette"), system_category, {"type": "open_search", "query": ""})
             self._append_action(self._text("Criar sequência aninhada", "Create nested sequence"), system_category, {"type": "nest"})
+            self._append_action(tr("repeat_last_action"), system_category, {"type": "repeat_last_action"})
             self._append_action(tr("label_select_group"), self._text("Labels", "Labels"), {"type": "select_label_group"})
             for label in load_premiere_label_preferences():
                 self._append_action(str(label["name"]), self._text("Labels", "Labels"),
@@ -6021,6 +6122,32 @@ if HAS_QT:
             aliases_layout.addLayout(alias_buttons)
             self.tabs.addTab(aliases, self._text("Aliases", "Aliases"))
 
+            recent = QtWidgets.QWidget()
+            recent_layout = QtWidgets.QVBoxLayout(recent)
+            recent_layout.setContentsMargins(18, 18, 18, 18)
+            recent_layout.addWidget(QtWidgets.QLabel(self._text(
+                "Somente ações confirmadas são registradas; o texto pesquisado nunca é salvo.",
+                "Only confirmed actions are recorded; typed search text is never saved.",
+            )))
+            self.recent_tree = QtWidgets.QTreeWidget()
+            self.recent_tree.setHeaderLabels((self._text("Ação", "Action"), self._text("Quando", "When"), self._text("Confirmação", "Confirmation")))
+            self.recent_tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            self.recent_tree.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            self.recent_tree.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            self.recent_tree.itemDoubleClicked.connect(lambda *_args: self._repeat_selected_recent())
+            recent_layout.addWidget(self.recent_tree, 1)
+            recent_buttons = QtWidgets.QHBoxLayout()
+            repeat_recent = QtWidgets.QPushButton(self._text("Repetir selecionada", "Repeat selected"))
+            clear_recent = QtWidgets.QPushButton(self._text("Limpar histórico", "Clear history"))
+            repeat_recent.clicked.connect(self._repeat_selected_recent)
+            clear_recent.clicked.connect(self._clear_recent)
+            recent_buttons.addWidget(repeat_recent)
+            recent_buttons.addWidget(clear_recent)
+            recent_buttons.addStretch(1)
+            recent_layout.addLayout(recent_buttons)
+            self.tabs.addTab(recent, self._text("Recentes", "Recent"))
+            self._refresh_recent()
+
             diagnostics = QtWidgets.QWidget()
             diagnostics_layout = QtWidgets.QVBoxLayout(diagnostics)
             diagnostics_layout.setContentsMargins(18, 18, 18, 18)
@@ -6111,6 +6238,28 @@ if HAS_QT:
                 if alias or target:
                     entries.append({"alias": alias, "target": target})
             return entries
+
+        def _refresh_recent(self):
+            self.recent_tree.clear()
+            for entry in load_recent_actions():
+                timestamp = float(entry.get("timestamp", 0) or 0)
+                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp)) if timestamp else "—"
+                confirmation = str(entry.get("confirmedBy", "")).replace("native_dispatch", "Windows").replace("cep", "CEP")
+                item = QtWidgets.QTreeWidgetItem((str(entry.get("name", "")), when, confirmation))
+                item.setData(0, QtCore.Qt.ItemDataRole.UserRole, entry.get("action", {}))
+                self.recent_tree.addTopLevelItem(item)
+
+        def _repeat_selected_recent(self):
+            item = self.recent_tree.currentItem()
+            if item is None:
+                return
+            action = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
+            if isinstance(action, dict) and execute_configured_hotkey_action(self.palette, action):
+                self.close()
+
+        def _clear_recent(self):
+            clear_recent_actions()
+            self._refresh_recent()
 
         def _diagnostic_row(self, diagnostic: dict):
             healthy = diagnostic["healthy"]
@@ -6726,6 +6875,7 @@ if HAS_QT:
             self.apply_progress.hide()
             if bridge_status_is_success(status):
                 self.status_label.setText(tr("status_applied", name=effect_name))
+                record_successful_action(self._current_apply_effect, confirmed_by="cep")
                 beta_report.write_event("apply_completed", {
                     "name": effect_name,
                     "status": status,
@@ -6959,6 +7109,7 @@ if HAS_QT:
                     if not sent:
                         send_debug_command("cancelNativeNestWatch")
                     else:
+                        record_successful_action(effect, confirmed_by="native_dispatch")
                         schedule_native_nest_dialog_confirmation(
                             self,
                             premiere_hwnd,
@@ -6995,10 +7146,12 @@ if HAS_QT:
 
             def focus_then_send():
                 activate_window_handle_native(premiere_hwnd)
-                self.root.after(80, lambda: beta_report.write_event(
-                    "timeline_action_dispatched",
-                    {"action": "set_label", "label_index": label_index, "sent": send_native_shortcut(shortcut)},
-                ))
+                def dispatch():
+                    sent = send_native_shortcut(shortcut)
+                    beta_report.write_event("timeline_action_dispatched", {"action": "set_label", "label_index": label_index, "sent": sent})
+                    if sent:
+                        record_successful_action(effect, confirmed_by="native_dispatch")
+                self.root.after(80, dispatch)
 
             self.root.after(CLOSE_ANIMATION_MS + 40, focus_then_send)
             return True
@@ -7008,6 +7161,10 @@ if HAS_QT:
                 return
             effect = self._selected_payload()
             if not effect:
+                return
+            if effect.get("type") == "history_action" and effect.get("action") == "repeat_last_action":
+                if execute_configured_hotkey_action(self, {"type": "repeat_last_action"}):
+                    self.hide()
                 return
             if effect.get("type") == "timeline_action" and effect.get("action") == "nest":
                 self._show_nest_options(effect)

@@ -113,6 +113,12 @@ Aliases ignoram diferencas entre maiusculas, minusculas e acentos. Duplicatas, d
 }
 ```
 
+## Acoes recentes
+
+O FX.palette registra ate 20 acoes executadas com sucesso, sem armazenar o texto bruto digitado na busca. A aba **Configuracoes > Recentes** permite revisar, repetir ou limpar o historico.
+
+`Repetir ultima acao` tambem aparece na busca e no catalogo de atalhos, permitindo atribuir uma tecla ou botao do Stream Deck. Acoes CEP entram no historico somente depois da confirmacao do bridge; Labels e Nest nativos entram quando o Windows confirma o envio do atalho ao Premiere. Itens volateis do projeto nao sao registrados.
+
 ## Custom keyboard shortcuts and Stream Deck
 
 Open the FX.palette system-tray menu and choose **Edit custom shortcuts**. The visual editor presents a searchable, filterable catalog of stable shortcut-capable commands: FX.palette actions, Nest, the current Premiere labels, label-group selection, effects, transitions, presets, and favorites. Volatile project items are intentionally excluded. Select a command and press a key combination to assign it; the **Assigned only** filter makes reviewing existing mappings quick. The editor validates invalid, duplicate, and reserved combinations before saving.

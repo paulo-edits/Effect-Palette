@@ -520,3 +520,39 @@ def test_alias_target_catalog_excludes_volatile_project_items(monkeypatch):
     assert any(item["query"] == "Nest" for item in catalog)
     assert next(item for item in catalog if item["query"] == "Nest")["kind"] == "actions"
     assert not any(item["query"] == "Scene 01" for item in catalog)
+
+
+def test_recent_actions_store_stable_actions_and_deduplicate(tmp_path, monkeypatch):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps({"language": "pt"}), encoding="utf-8")
+    monkeypatch.setattr(app, "SETTINGS_FILE", settings_file)
+
+    app.record_successful_action({"name": "Gaussian Blur", "type": "video"}, confirmed_by="cep")
+    app.record_successful_action({"name": "Crop", "type": "video"}, confirmed_by="cep")
+    app.record_successful_action({"name": "Gaussian Blur", "type": "video"}, confirmed_by="cep")
+
+    recent = app.load_recent_actions()
+    assert [entry["name"] for entry in recent] == ["Gaussian Blur", "Crop"]
+    assert recent[0]["action"] == {"type": "apply_search", "query": "Gaussian Blur"}
+    assert "search" not in recent[0]
+    assert app.last_successful_action() == {"type": "apply_search", "query": "Gaussian Blur"}
+
+
+def test_recent_actions_exclude_raw_searches_and_project_items(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "SETTINGS_FILE", tmp_path / "settings.json")
+
+    assert app.record_successful_action({"name": "Scene 01", "type": "project_item"}, confirmed_by="cep") is None
+    assert app.load_recent_actions() == []
+
+
+def test_repeat_last_action_uses_saved_product_action(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "SETTINGS_FILE", tmp_path / "settings.json")
+    app.record_successful_action({"name": "Gaussian Blur", "type": "video"}, confirmed_by="cep")
+    calls = []
+    palette = type("Palette", (), {
+        "execution_adapter": type("Adapter", (), {"execute": lambda self, effect: calls.append(effect) or 42.0})(),
+        "loader": type("Loader", (), {"search": lambda self, query, limit=1: type("Result", (), {"items": ({"name": query, "type": "video"},)})()})(),
+    })()
+
+    assert app.execute_configured_hotkey_action(palette, {"type": "repeat_last_action"}) is True
+    assert calls == [{"name": "Gaussian Blur", "type": "video"}]
