@@ -768,6 +768,34 @@ def send_native_shortcut(shortcut: PremiereCommandShortcut) -> bool:
         return False
 
 
+def apply_windows_11_window_effects(hwnd: int | None) -> bool:
+    """Ask DWM for native dark framing, rounded corners and compositor shadow."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+
+        def set_attribute(attribute: int, value: int) -> None:
+            data = ctypes.c_int(value)
+            dwmapi.DwmSetWindowAttribute(
+                wintypes.HWND(hwnd), attribute, ctypes.byref(data), ctypes.sizeof(data)
+            )
+
+        set_attribute(20, 1)  # DWMWA_USE_IMMERSIVE_DARK_MODE
+        set_attribute(33, 2)  # DWMWA_WINDOW_CORNER_PREFERENCE / ROUND
+        set_attribute(34, 0x00453B3B)  # DWMWA_BORDER_COLOR (COLORREF/BGR)
+
+        class MARGINS(ctypes.Structure):
+            _fields_ = (("left", ctypes.c_int), ("right", ctypes.c_int),
+                        ("top", ctypes.c_int), ("bottom", ctypes.c_int))
+
+        margins = MARGINS(1, 1, 1, 1)
+        dwmapi.DwmExtendFrameIntoClientArea(wintypes.HWND(hwnd), ctypes.byref(margins))
+        return True
+    except Exception:
+        return False
+
+
 def native_window_process_id(hwnd: int | None) -> int | None:
     if not IS_WINDOWS or USER32 is None or not hwnd:
         return None
@@ -4898,6 +4926,45 @@ if HAS_QT:
             self.badge.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             layout.addWidget(self.badge)
             self.apply_state(selected=False)
+            self._fade_animation = None
+
+        def animate_in(self, delay_ms: int = 0):
+            effect = QtWidgets.QGraphicsOpacityEffect(self)
+            effect.setOpacity(0.0)
+            self.setGraphicsEffect(effect)
+            animation = QtCore.QPropertyAnimation(effect, b"opacity", self)
+            animation.setDuration(150)
+            animation.setStartValue(0.0)
+            animation.setEndValue(1.0)
+            animation.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+
+            def finish():
+                self.setGraphicsEffect(None)
+                self._fade_animation = None
+
+            if delay_ms:
+                group = QtCore.QSequentialAnimationGroup(self)
+                group.addPause(delay_ms)
+                group.addAnimation(animation)
+                group.finished.connect(finish)
+                self._fade_animation = group
+                group.start()
+            else:
+                animation.finished.connect(finish)
+                self._fade_animation = animation
+                animation.start()
+
+        def animate_selection(self):
+            effect = QtWidgets.QGraphicsOpacityEffect(self)
+            effect.setOpacity(0.86)
+            self.setGraphicsEffect(effect)
+            animation = QtCore.QPropertyAnimation(effect, b"opacity", self)
+            animation.setDuration(110)
+            animation.setStartValue(0.86)
+            animation.setEndValue(1.0)
+            animation.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+            animation.finished.connect(lambda: self.setGraphicsEffect(None))
+            animation.start(QtCore.QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
 
         def apply_state(self, *, selected: bool):
             tokens = get_row_visual_tokens(self.model.accent_kind, selected=selected, hovered=False, accent_color=self.model.accent_color)
@@ -5562,6 +5629,8 @@ if HAS_QT:
             self._row_widgets: list[QtResultRowWidget] = []
             self._render_chunk_job = None
             self._render_generation = 0
+            self._opacity_animation = None
+            self._geometry_animation = None
             self._qt_middle_height = 0
             self._previous_foreground_hwnd = None
             self._focus_attempt_job = None
@@ -5945,6 +6014,8 @@ if HAS_QT:
                     row_widget = QtResultRowWidget(model)
                     self.results_list.setItemWidget(item, row_widget)
                     self._row_widgets.append(row_widget)
+                    if start < 12:
+                        row_widget.animate_in(min(90, len(self._row_widgets) * 10))
                 if start == 0 and self._row_widgets:
                     self.results_list.setCurrentRow(0)
                     self._sync_row_selection(0)
@@ -5961,6 +6032,8 @@ if HAS_QT:
         def _sync_row_selection(self, selected_row: int):
             for index, row in enumerate(self._row_widgets):
                 row.apply_state(selected=index == selected_row)
+                if index == selected_row and row._fade_animation is None:
+                    row.animate_selection()
 
         def _move_selection(self, direction: int):
             if not self._row_widgets:
@@ -6418,7 +6491,31 @@ if HAS_QT:
                 + self._qt_middle_height
                 + body_extra
             )
-            self.window.setFixedSize(FIXED_SEARCH_WINDOW_WIDTH, target_height)
+            if self.is_open and self.window.isVisible() and self.window.height() != target_height:
+                self._animate_window_height(target_height)
+            else:
+                self.window.setFixedSize(FIXED_SEARCH_WINDOW_WIDTH, target_height)
+
+        def _animate_window_height(self, target_height: int):
+            if self._geometry_animation is not None:
+                self._geometry_animation.stop()
+            start = self.window.geometry()
+            end = QtCore.QRect(start.x(), start.y(), FIXED_SEARCH_WINDOW_WIDTH, target_height)
+            self.window.setMinimumSize(FIXED_SEARCH_WINDOW_WIDTH, 0)
+            self.window.setMaximumSize(FIXED_SEARCH_WINDOW_WIDTH, 16777215)
+            animation = QtCore.QPropertyAnimation(self.window, b"geometry", self.window)
+            animation.setDuration(190)
+            animation.setStartValue(start)
+            animation.setEndValue(end)
+            animation.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+
+            def finish():
+                self.window.setFixedSize(FIXED_SEARCH_WINDOW_WIDTH, target_height)
+                self._geometry_animation = None
+
+            animation.finished.connect(finish)
+            animation.start()
+            self._geometry_animation = animation
 
         def _window_hwnd(self) -> int | None:
             if self._native_hwnd:
@@ -6516,8 +6613,12 @@ if HAS_QT:
             self._anchor_window_to_pointer()
             self.window.setWindowOpacity(0.92)
             self.window.show()
+            apply_windows_11_window_effects(self._window_hwnd())
+            target_geometry = self.window.geometry()
+            self.window.setGeometry(target_geometry.translated(0, 10))
             self._force_focus_attempt()
             self._animate_window_opacity(1.0, OPEN_ANIMATION_MS, ease_out_expo)
+            self._animate_window_geometry(target_geometry, OPEN_ANIMATION_MS, opening=True)
 
         def hide(self):
             if self._apply_busy:
@@ -6535,6 +6636,21 @@ if HAS_QT:
                 self._restore_previous_focus()
 
             self._animate_window_opacity(0.0, CLOSE_ANIMATION_MS, ease_in_expo, finish)
+            self._animate_window_geometry(self.window.geometry().translated(0, 7), CLOSE_ANIMATION_MS, opening=False)
+
+        def _animate_window_geometry(self, target: QtCore.QRect, duration_ms: int, *, opening: bool):
+            if self._geometry_animation is not None:
+                self._geometry_animation.stop()
+            animation = QtCore.QPropertyAnimation(self.window, b"geometry", self.window)
+            animation.setDuration(duration_ms)
+            animation.setStartValue(self.window.geometry())
+            animation.setEndValue(target)
+            animation.setEasingCurve(
+                QtCore.QEasingCurve.Type.OutCubic if opening else QtCore.QEasingCurve.Type.InCubic
+            )
+            animation.finished.connect(lambda: setattr(self, "_geometry_animation", None))
+            animation.start()
+            self._geometry_animation = animation
 
         def _animate_window_opacity(self, target: float, duration_ms: int, easing, on_complete=None):
             start = self.window.windowOpacity()

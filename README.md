@@ -2,6 +2,8 @@
 
 Paleta flutuante para Adobe Premiere Pro, controlada por um app Python, com backend CEP + ExtendScript.
 
+No Windows 11, a janela Qt usa cantos, moldura escura e sombra fornecidos pelo DWM. Abertura, fechamento, expansao dos resultados e navegacao possuem animacoes curtas; em versoes anteriores do Windows os efeitos nativos degradam com seguranca para a apresentacao Qt existente.
+
 ## O que a extensao faz
 
 - aplica efeitos de video
