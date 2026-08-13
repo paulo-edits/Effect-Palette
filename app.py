@@ -2387,7 +2387,9 @@ def execute_configured_hotkey_action(palette, action: dict) -> bool:
     """Execute one configured action while preserving Premiere's selection/focus."""
     action_type = str(action.get("type", "")).strip().lower()
     premiere_hwnd = foreground_window_handle_native()
-    if premiere_hwnd:
+    # When invoked from a visible recent-action row, the palette itself owns
+    # focus. Preserve the Premiere handle captured when the palette opened.
+    if premiere_hwnd and premiere_is_focused():
         palette._previous_foreground_hwnd = premiere_hwnd
 
     if action_type == "open_search":

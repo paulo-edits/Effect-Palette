@@ -575,3 +575,23 @@ def test_host_effect_application_verifies_component_after_qe_exception():
     assert "var addError = null;" in host_source
     assert "afterComponents.length > beforeComponents.length" in host_source
     assert "if (confirmed)" in host_source
+
+
+def test_recent_label_preserves_premiere_window_while_palette_has_focus(monkeypatch):
+    calls = []
+    palette = type("Palette", (), {
+        "_previous_foreground_hwnd": 1234,
+        "_execute_label_action": lambda self, effect: calls.append(effect) or True,
+    })()
+    monkeypatch.setattr(app, "foreground_window_handle_native", lambda: 9999)
+    monkeypatch.setattr(app, "premiere_is_focused", lambda: False)
+    monkeypatch.setattr(app, "load_premiere_label_preferences", lambda: tuple(
+        {"name": f"Label {index}", "type": "label_color", "labelIndex": index}
+        for index in range(app.LABEL_COLOR_COUNT)
+    ))
+
+    executed = app.execute_configured_hotkey_action(palette, {"type": "label", "labelIndex": 3})
+
+    assert executed is True
+    assert palette._previous_foreground_hwnd == 1234
+    assert calls[0]["labelIndex"] == 3
