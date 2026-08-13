@@ -728,6 +728,46 @@ function _organizeNestSequenceObject(sequence, requestedName, binPath) {
   return { name: finalName, binPath: finalBinPath };
 }
 
+function _renameNestedSequenceInstances(sequence, finalName) {
+  if (!sequence || !sequence.projectItem || !app.project || !app.project.sequences) return 0;
+  var targetNodeId = "";
+  try { targetNodeId = String(sequence.projectItem.nodeId || ""); } catch (eNode) {}
+  if (!targetNodeId) return 0;
+
+  var renamed = 0;
+  var total = 0;
+  try { total = app.project.sequences.numSequences || 0; } catch (eTotal) {}
+  for (var si = 0; si < total; si++) {
+    var owner = null;
+    try { owner = app.project.sequences[si]; } catch (eOwner) {}
+    if (!owner || owner === sequence) continue;
+    var collections = [owner.videoTracks, owner.audioTracks];
+    for (var ci = 0; ci < collections.length; ci++) {
+      var tracks = collections[ci];
+      var trackCount = 0;
+      try { trackCount = tracks.numTracks || 0; } catch (eTrackCount) {}
+      for (var ti = 0; ti < trackCount; ti++) {
+        var clips = null;
+        try { clips = tracks[ti].clips; } catch (eClips) {}
+        var clipCount = 0;
+        try { clipCount = clips.numItems || 0; } catch (eClipCount) {}
+        for (var ki = 0; ki < clipCount; ki++) {
+          var clip = null;
+          var clipNodeId = "";
+          try { clip = clips[ki]; } catch (eClip) {}
+          try { clipNodeId = String(clip && clip.projectItem ? (clip.projectItem.nodeId || "") : ""); } catch (eClipNode) {}
+          if (!clip || clipNodeId !== targetNodeId) continue;
+          try {
+            clip.name = finalName;
+            renamed++;
+          } catch (eRenameClip) {}
+        }
+      }
+    }
+  }
+  return renamed;
+}
+
 function organizeNestSequence(sequenceID, requestedName, binPath) {
   try {
     var targetId = String(sequenceID || "");
@@ -739,7 +779,8 @@ function organizeNestSequence(sequenceID, requestedName, binPath) {
       if (currentId !== targetId) continue;
       var organized = _organizeNestSequenceObject(sequence, requestedName, binPath);
       if (!organized) return "not_found";
-      return "ok:name=" + organized.name + ",bin=" + organized.binPath;
+      var renamedInstances = _renameNestedSequenceInstances(sequence, organized.name);
+      return "ok:name=" + organized.name + ",bin=" + organized.binPath + ",instances=" + renamedInstances;
     }
     return "not_found";
   } catch (e) {
@@ -1709,7 +1750,7 @@ function _selectionVideoSpan(selectionJSON) {
     count++;
   }
 
-  if (minStart === null || maxEnd === null || count < 2) return null;
+  if (minStart === null || maxEnd === null || count < 1) return null;
   return {
     startTicks: minStart,
     endTicks: maxEnd,

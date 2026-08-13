@@ -595,3 +595,18 @@ def test_recent_label_preserves_premiere_window_while_palette_has_focus(monkeypa
     assert executed is True
     assert palette._previous_foreground_hwnd == 1234
     assert calls[0]["labelIndex"] == 3
+
+
+def test_infinite_duration_items_span_a_single_selected_clip():
+    host_source = (app.APP_DIR / "scripts" / "host.jsx").read_text(encoding="utf-8")
+
+    assert "count < 1" in host_source
+    assert "count < 2" not in host_source
+
+
+def test_native_nest_renames_timeline_instances_by_project_item():
+    host_source = (app.APP_DIR / "scripts" / "host.jsx").read_text(encoding="utf-8")
+
+    assert "function _renameNestedSequenceInstances" in host_source
+    assert "clip.name = finalName" in host_source
+    assert 'instances=" + renamedInstances' in host_source
