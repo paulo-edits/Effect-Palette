@@ -2091,6 +2091,77 @@ class PremiereExecutionAdapter:
         }
 
 
+def collect_diagnostics(palette) -> list[dict]:
+    """Return UI-independent, actionable health checks for the settings center."""
+    snapshot = palette.loader.snapshot
+    premiere_running = premiere_is_running()
+    catalog_healthy = snapshot.source != "fallback" and snapshot.count > 0 and not snapshot.load_issues
+    bridge_exists = BRIDGE_FILE.exists()
+    _nest_shortcut, kys_file = find_premiere_command_shortcut("cmd.clip.nestify")
+    listener = getattr(palette, "hotkey_listener", None)
+    registered = len(getattr(listener, "_registered_hotkey_ids", ())) if listener is not None else 0
+    configured = len(getattr(listener, "_specs", ())) if listener is not None else 0
+    adapter = palette.execution_adapter.diagnostics()
+    executor_healthy = bool(adapter.get("backend")) and (
+        adapter.get("backend") != "cep" or bool(adapter.get("bridge_exists"))
+    )
+
+    catalog_details = f"{snapshot.count} items · {snapshot.source}"
+    if snapshot.load_issues:
+        catalog_details += f" · {len(snapshot.load_issues)} issue(s)"
+    hotkey_details = f"{registered}/{configured} registered" if configured else f"{registered} registered"
+    return [
+        {
+            "key": "premiere",
+            "name": "Premiere Pro",
+            "healthy": premiere_running,
+            "details": "Process detected" if premiere_running else "Process not detected",
+            "recommendation": "Ready" if premiere_running else "Start Premiere Pro, then refresh",
+            "action": "start_premiere" if not premiere_running else "",
+        },
+        {
+            "key": "catalog",
+            "name": "Catalog",
+            "healthy": catalog_healthy,
+            "details": catalog_details,
+            "recommendation": "Ready" if catalog_healthy else "Refresh the catalog and inspect load issues",
+            "action": "refresh_catalog" if not catalog_healthy else "open_data_folder",
+        },
+        {
+            "key": "cep_bridge",
+            "name": "CEP Bridge",
+            "healthy": bridge_exists,
+            "details": str(BRIDGE_FILE),
+            "recommendation": "Ready" if bridge_exists else "Start Premiere or deploy the CEP development build",
+            "action": "open_data_folder",
+        },
+        {
+            "key": "shortcut_profile",
+            "name": "Shortcut profile",
+            "healthy": kys_file is not None,
+            "details": str(kys_file or "—"),
+            "recommendation": "Ready" if kys_file else "Open Premiere and save a keyboard shortcut profile",
+            "action": "open_shortcut_folder",
+        },
+        {
+            "key": "global_shortcuts",
+            "name": "Global shortcuts",
+            "healthy": registered > 0 and (configured == 0 or registered == configured),
+            "details": hotkey_details,
+            "recommendation": "Ready" if registered > 0 and (configured == 0 or registered == configured) else "Review assignments and reload shortcuts",
+            "action": "edit_shortcuts",
+        },
+        {
+            "key": "executor",
+            "name": "Premiere executor",
+            "healthy": executor_healthy,
+            "details": str(adapter.get("backend", "unknown")).upper(),
+            "recommendation": "Ready" if executor_healthy else "Verify the CEP bridge before executing actions",
+            "action": "open_data_folder",
+        },
+    ]
+
+
 def execute_effect_through_adapter(palette, effect: dict) -> float:
     adapter = getattr(palette, "execution_adapter", None) or PremiereExecutionAdapter()
     return adapter.execute(effect)
@@ -5713,14 +5784,23 @@ if HAS_QT:
             diagnostics_layout = QtWidgets.QVBoxLayout(diagnostics)
             diagnostics_layout.setContentsMargins(18, 18, 18, 18)
             self.diagnostics_tree = QtWidgets.QTreeWidget()
-            self.diagnostics_tree.setHeaderLabels((self._text("Componente", "Component"), self._text("Estado", "Status"), self._text("Detalhes", "Details")))
+            self.diagnostics_tree.setHeaderLabels((self._text("Componente", "Component"), self._text("Estado", "Status"), self._text("Detalhes", "Details"), self._text("Próximo passo", "Next step")))
             self.diagnostics_tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
             self.diagnostics_tree.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-            self.diagnostics_tree.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            self.diagnostics_tree.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            self.diagnostics_tree.header().setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            self.diagnostics_tree.itemSelectionChanged.connect(self._update_diagnostic_action)
             diagnostics_layout.addWidget(self.diagnostics_tree, 1)
+            diagnostic_actions = QtWidgets.QHBoxLayout()
+            self.diagnostic_action = QtWidgets.QPushButton(self._text("Executar ação recomendada", "Run recommended action"))
+            self.diagnostic_action.setEnabled(False)
+            self.diagnostic_action.clicked.connect(self._run_diagnostic_action)
+            diagnostic_actions.addWidget(self.diagnostic_action)
+            diagnostic_actions.addStretch(1)
             refresh = QtWidgets.QPushButton(self._text("Atualizar diagnóstico", "Refresh diagnostics"))
             refresh.clicked.connect(self._refresh_diagnostics)
-            diagnostics_layout.addWidget(refresh)
+            diagnostic_actions.addWidget(refresh)
+            diagnostics_layout.addLayout(diagnostic_actions)
             self.tabs.addTab(diagnostics, self._text("Diagnóstico", "Diagnostics"))
 
             footer = QtWidgets.QHBoxLayout()
@@ -5747,25 +5827,60 @@ if HAS_QT:
                 QPushButton:hover { background: #393943; }
             """)
 
-        def _diagnostic_row(self, name: str, healthy: bool, details: str):
+        def _diagnostic_row(self, diagnostic: dict):
+            healthy = diagnostic["healthy"]
             status = self._text("OK", "OK") if healthy else self._text("Atenção", "Attention")
-            item = QtWidgets.QTreeWidgetItem((name, status, details))
+            recommendation = diagnostic["recommendation"]
+            translations = {
+                "Ready": "Pronto",
+                "Start Premiere Pro, then refresh": "Inicie o Premiere Pro e atualize",
+                "Refresh the catalog and inspect load issues": "Atualize o catálogo e verifique os erros",
+                "Start Premiere or deploy the CEP development build": "Inicie o Premiere ou implante a build CEP",
+                "Open Premiere and save a keyboard shortcut profile": "Abra o Premiere e salve um perfil de atalhos",
+                "Review assignments and reload shortcuts": "Revise as atribuições e recarregue os atalhos",
+                "Verify the CEP bridge before executing actions": "Verifique o CEP Bridge antes de executar ações",
+            }
+            if CURRENT_LANGUAGE == "pt":
+                recommendation = translations.get(recommendation, recommendation)
+            item = QtWidgets.QTreeWidgetItem((diagnostic["name"], status, diagnostic["details"], recommendation))
+            item.setData(0, QtCore.Qt.ItemDataRole.UserRole, diagnostic.get("action", ""))
             item.setForeground(1, QtGui.QColor("#78dc9b" if healthy else "#f5a623"))
             self.diagnostics_tree.addTopLevelItem(item)
 
         def _refresh_diagnostics(self):
             self.diagnostics_tree.clear()
-            snapshot = self.palette.loader.snapshot
-            self._diagnostic_row("Premiere Pro", premiere_is_running(), self._text("Processo detectado", "Process detected"))
-            self._diagnostic_row(self._text("Catálogo", "Catalog"), snapshot.source != "fallback", f"{snapshot.count} items · {snapshot.source}")
-            self._diagnostic_row("CEP Bridge", BRIDGE_FILE.parent.exists(), str(BRIDGE_FILE))
-            _nest_shortcut, kys_file = find_premiere_command_shortcut("cmd.clip.nestify")
-            self._diagnostic_row(self._text("Perfil de atalhos", "Shortcut profile"), kys_file is not None, str(kys_file or "—"))
-            listener = getattr(self.palette, "hotkey_listener", None)
-            registered = len(listener._registered_hotkey_ids) if listener is not None else 0
-            self._diagnostic_row(self._text("Atalhos globais", "Global shortcuts"), registered > 0, self._text(f"{registered} registrados", f"{registered} registered"))
-            adapter = self.palette.execution_adapter.diagnostics()
-            self._diagnostic_row(self._text("Executor do Premiere", "Premiere executor"), True, adapter["backend"].upper())
+            names_pt = {"Catalog": "Catálogo", "Shortcut profile": "Perfil de atalhos", "Global shortcuts": "Atalhos globais", "Premiere executor": "Executor do Premiere"}
+            for diagnostic in collect_diagnostics(self.palette):
+                if CURRENT_LANGUAGE == "pt":
+                    diagnostic = dict(diagnostic, name=names_pt.get(diagnostic["name"], diagnostic["name"]))
+                self._diagnostic_row(diagnostic)
+            self._update_diagnostic_action()
+
+        def _update_diagnostic_action(self):
+            item = self.diagnostics_tree.currentItem()
+            action = item.data(0, QtCore.Qt.ItemDataRole.UserRole) if item is not None else ""
+            self.diagnostic_action.setEnabled(bool(action))
+
+        def _open_folder(self, path: Path):
+            path.mkdir(parents=True, exist_ok=True)
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(path)))
+
+        def _run_diagnostic_action(self):
+            item = self.diagnostics_tree.currentItem()
+            action = item.data(0, QtCore.Qt.ItemDataRole.UserRole) if item is not None else ""
+            if action == "refresh_catalog":
+                self.palette.loader.request_refresh(self.palette.root, lambda _snapshot: self._refresh_diagnostics(), force=True)
+            elif action == "edit_shortcuts":
+                self.palette.show_hotkey_editor()
+            elif action == "open_shortcut_folder":
+                self._open_folder(Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents" / "Adobe" / "Premiere Pro")
+            elif action == "open_data_folder":
+                self._open_folder(EXT_DATA)
+            elif action == "start_premiere":
+                QtWidgets.QMessageBox.information(self, "FX.palette", self._text(
+                    "Inicie o Adobe Premiere Pro e clique em Atualizar diagnóstico.",
+                    "Start Adobe Premiere Pro, then click Refresh diagnostics.",
+                ))
 
         def _save(self):
             previous_language = CURRENT_LANGUAGE

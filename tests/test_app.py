@@ -428,3 +428,31 @@ def test_execution_adapter_is_used_for_effect_commands(monkeypatch):
 
     assert timestamp == 123.0
     assert calls == [effect]
+
+
+def test_collect_diagnostics_reports_actionable_failures(tmp_path, monkeypatch):
+    snapshot = type("Snapshot", (), {
+        "source": "fallback", "count": 5, "load_issues": ("invalid catalog",),
+    })()
+    listener = type("Listener", (), {"_registered_hotkey_ids": {1}, "_specs": (1, 2)})()
+    adapter = type("Adapter", (), {"diagnostics": lambda self: {
+        "backend": "cep", "bridge_exists": False,
+    }})()
+    palette = type("Palette", (), {
+        "loader": type("Loader", (), {"snapshot": snapshot})(),
+        "hotkey_listener": listener,
+        "execution_adapter": adapter,
+    })()
+    monkeypatch.setattr(app, "premiere_is_running", lambda: False)
+    monkeypatch.setattr(app, "find_premiere_command_shortcut", lambda _command: (None, None))
+    monkeypatch.setattr(app, "BRIDGE_FILE", tmp_path / "missing_cmd.json")
+
+    diagnostics = {item["key"]: item for item in app.collect_diagnostics(palette)}
+
+    assert diagnostics["premiere"]["action"] == "start_premiere"
+    assert diagnostics["catalog"]["healthy"] is False
+    assert diagnostics["catalog"]["action"] == "refresh_catalog"
+    assert diagnostics["cep_bridge"]["healthy"] is False
+    assert diagnostics["shortcut_profile"]["action"] == "open_shortcut_folder"
+    assert diagnostics["global_shortcuts"]["details"] == "1/2 registered"
+    assert diagnostics["executor"]["healthy"] is False
