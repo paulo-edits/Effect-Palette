@@ -119,6 +119,14 @@ O FX.palette registra ate 20 acoes executadas com sucesso, sem armazenar o texto
 
 Acoes CEP entram no historico somente depois da confirmacao do bridge; Labels e Nest nativos entram quando o Windows confirma o envio do atalho ao Premiere. Itens volateis do projeto nao sao registrados.
 
+## Macros
+
+Abra **Configuracoes > Macros > Abrir editor de macros** para combinar efeitos, presets, transicoes, itens genericos e Labels. As acoes sao escolhidas em uma lista pesquisavel e podem ser reordenadas; nao e necessario configurar delays.
+
+O executor aguarda a confirmacao `done` do Premiere antes de iniciar a proxima etapa. Uma falha ou timeout interrompe a macro e informa a etapa afetada. Macros salvas aparecem na busca da paleta e no catalogo de atalhos/Stream Deck.
+
+O Nest nativo e macros dentro de macros ficam fora da primeira versao porque ainda nao oferecem um sinal de conclusao adequado para encadeamento seguro.
+
 ## Custom keyboard shortcuts and Stream Deck
 
 Open the FX.palette system-tray menu and choose **Edit custom shortcuts**. The visual editor presents a searchable, filterable catalog of stable shortcut-capable commands: FX.palette actions, Nest, the current Premiere labels, label-group selection, effects, transitions, presets, and favorites. Volatile project items are intentionally excluded. Select a command and press a key combination to assign it; the **Assigned only** filter makes reviewing existing mappings quick. The editor validates invalid, duplicate, and reserved combinations before saving.
