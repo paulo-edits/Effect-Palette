@@ -567,3 +567,11 @@ def test_recent_action_items_are_ready_for_empty_palette(tmp_path, monkeypatch):
     assert items[0]["name"] == "Gaussian Blur"
     assert items[0]["action"] == "execute_recent"
     assert items[0]["productAction"] == {"type": "apply_search", "query": "Gaussian Blur"}
+
+
+def test_host_effect_application_verifies_component_after_qe_exception():
+    host_source = (app.APP_DIR / "scripts" / "host.jsx").read_text(encoding="utf-8")
+
+    assert "var addError = null;" in host_source
+    assert "afterComponents.length > beforeComponents.length" in host_source
+    assert "if (confirmed)" in host_source

@@ -3174,6 +3174,7 @@ function applyEffectWithSelection(effectName, effectType, selectionJSON) {
 
     var qeSequence = qe.project.getActiveSequence();
     if (!qeSequence) return "Error: Nenhuma sequência ativa.";
+    var stdSequence = app.project.activeSequence;
 
     var applied = 0;
 
@@ -3192,12 +3193,38 @@ function applyEffectWithSelection(effectName, effectType, selectionJSON) {
         if (!qeClip) continue;
 
         if (Math.abs(qeClip.start.ticks - saved.startTicks) < 200000) {
-          if (useAudio) {
-            qeClip.addAudioEffect(effectObj);
-          } else {
-            qeClip.addVideoEffect(effectObj);
+          var stdTrack = null;
+          var stdClip = null;
+          var beforeComponents = [];
+          try {
+            stdTrack = useAudio
+              ? stdSequence.audioTracks[saved.trackIndex]
+              : stdSequence.videoTracks[saved.trackIndex];
+            stdClip = _findStdClipOnTrack(stdTrack, saved.startTicks, saved.clipName);
+            beforeComponents = _snapshotNamedComponents(stdClip, resolvedName, null);
+          } catch (eBefore) {}
+
+          var addError = null;
+          try {
+            if (useAudio) {
+              qeClip.addAudioEffect(effectObj);
+            } else {
+              qeClip.addVideoEffect(effectObj);
+            }
+          } catch (eAdd) {
+            addError = eAdd;
           }
-          applied++;
+
+          var confirmed = addError === null;
+          if (addError !== null && stdClip) {
+            try {
+              var afterComponents = _snapshotNamedComponents(stdClip, resolvedName, null);
+              confirmed = afterComponents.length > beforeComponents.length;
+            } catch (eAfter) {}
+          }
+          if (confirmed) {
+            applied++;
+          }
           break;
         }
       }
