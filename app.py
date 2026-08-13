@@ -262,15 +262,13 @@ def action_from_effect(effect: dict) -> dict | None:
         return {"type": "label", "labelIndex": int(effect.get("labelIndex", 0))}
     if effect_type == "label_group_action":
         return {"type": "select_label_group"}
-    if effect_type == "macro_action" and effect.get("macroName"):
-        return {"type": "run_macro", "name": str(effect["macroName"])}
     if effect_type == "timeline_action" and effect.get("action") == "nest":
         action = {"type": "nest"}
         if str(effect.get("nestName", "")).strip():
             action["name"] = str(effect["nestName"]).strip()
         return action
     name = str(effect.get("name", "")).strip()
-    if name and effect_type not in {"history_action", "project_item", "macro_action"}:
+    if name and effect_type not in {"history_action", "project_item"}:
         return {"type": "apply_search", "query": name}
     return None
 
@@ -312,70 +310,6 @@ def clear_recent_actions() -> None:
     data = _load_settings_data()
     data["recentActions"] = []
     _save_settings_data(data)
-
-
-def load_macro_entries() -> list[dict]:
-    raw = _load_settings_data().get("macros", [])
-    if not isinstance(raw, list):
-        return []
-    macros = []
-    for entry in raw:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("name", "")).strip()
-        steps = entry.get("steps", [])
-        if name and isinstance(steps, list):
-            macros.append({"name": name, "steps": [dict(step) for step in steps if isinstance(step, dict)][:MAX_MACRO_STEPS]})
-    return macros
-
-
-def validate_macro_entries(entries: list[dict]) -> list[str]:
-    errors = []
-    names = {}
-    for row, entry in enumerate(entries, 1):
-        name = str(entry.get("name", "")).strip()
-        steps = entry.get("steps", [])
-        if not name:
-            errors.append(f"Macro {row}: name is required")
-            continue
-        normalized = normalize_search_text(name)
-        if normalized in names:
-            errors.append(f"Macros {names[normalized]} and {row}: duplicate name")
-        names[normalized] = row
-        if not isinstance(steps, list) or not steps:
-            errors.append(f"Macro {row}: add at least one action")
-            continue
-        if len(steps) > MAX_MACRO_STEPS:
-            errors.append(f"Macro {row}: too many actions")
-        for step_index, step in enumerate(steps, 1):
-            if not isinstance(step, dict) or step.get("type") not in {"apply_search", "label", "select_label_group"}:
-                errors.append(f"Macro {row}, action {step_index}: unsupported action")
-    return errors
-
-
-def save_macro_entries(entries: list[dict]) -> None:
-    cleaned = [{
-        "name": str(entry.get("name", "")).strip(),
-        "steps": [dict(step) for step in entry.get("steps", []) if isinstance(step, dict)],
-    } for entry in entries]
-    errors = validate_macro_entries(cleaned)
-    if errors:
-        raise ValueError("; ".join(errors))
-    data = _load_settings_data()
-    data["macros"] = cleaned
-    _save_settings_data(data)
-
-
-def find_macro(name: str) -> dict | None:
-    target = normalize_search_text(name)
-    return next((entry for entry in load_macro_entries() if normalize_search_text(entry["name"]) == target), None)
-
-
-def build_macro_search_items() -> tuple[dict, ...]:
-    return tuple({
-        "name": macro["name"], "category": "Macros", "type": "macro_action",
-        "action": "run_macro", "macroName": macro["name"],
-    } for macro in load_macro_entries())
 
 
 def build_recent_action_items(limit: int = 7) -> tuple[dict, ...]:
@@ -605,7 +539,6 @@ APPLY_STATUS_POLL_MS = 60
 APPLY_STATUS_TIMEOUT_MS = 5000
 APPLY_SUCCESS_CLOSE_DELAY_MS = 300
 MAX_RECENT_ACTIONS = 20
-MAX_MACRO_STEPS = 50
 HEADER_PAD_X = 14
 HEADER_PAD_Y = 10
 SEARCH_PAD_X = 14
@@ -2114,8 +2047,7 @@ class EffectsLoader:
 
         generic_items = tuple(dict(item) for item in GENERIC_ITEMS)
         timeline_actions = tuple(dict(item) for item in TIMELINE_ACTIONS)
-        macro_actions = build_macro_search_items()
-        all_items = effects + presets + project_items + favorite_items + generic_items + timeline_actions + macro_actions
+        all_items = effects + presets + project_items + favorite_items + generic_items + timeline_actions
         indexed_items, exact_name_map, prefix_map, token_prefix_map, trigram_map = self._build_indexes(all_items)
 
         return LoaderSnapshot(
@@ -2483,107 +2415,6 @@ def track_adapter_action_success(palette, effect: dict, timestamp: float) -> Non
     root.after(APPLY_STATUS_INITIAL_DELAY_MS, poll)
 
 
-class MacroRunner:
-    """Sequential macro executor driven by host acknowledgements, not user delays."""
-
-    def __init__(self, palette, macro: dict):
-        self.palette = palette
-        self.macro = macro
-        self.steps = list(macro.get("steps", ()))
-        self.index = 0
-        self.running = False
-
-    def start(self) -> bool:
-        if not self.steps or getattr(self.palette, "_macro_runner", None) is not None:
-            return False
-        self.palette._macro_runner = self
-        self.running = True
-        beta_report.write_event("macro_started", {"name": self.macro.get("name", ""), "steps": len(self.steps)})
-        self.palette.root.after(0, self._run_next)
-        return True
-
-    def _finish(self, error: str = ""):
-        self.running = False
-        self.palette._macro_runner = None
-        event = "macro_failed" if error else "macro_completed"
-        beta_report.write_event(event, {"name": self.macro.get("name", ""), "step": self.index, "error": error})
-        if not error:
-            record_successful_action({
-                "name": self.macro.get("name", ""), "type": "macro_action",
-                "macroName": self.macro.get("name", ""),
-            }, confirmed_by="macro")
-        status = getattr(self.palette, "status_label", None)
-        message = error or ("Macro concluída" if CURRENT_LANGUAGE == "pt" else "Macro completed")
-        try:
-            status.setText(message)
-        except Exception:
-            try: status.config(text=message)
-            except Exception: pass
-
-    def _run_next(self):
-        if not self.running:
-            return
-        if self.index >= len(self.steps):
-            self._finish()
-            return
-        step = self.steps[self.index]
-        step_number = self.index + 1
-        action_type = str(step.get("type", ""))
-        if action_type in {"label", "select_label_group"}:
-            if not execute_configured_hotkey_action(self.palette, step):
-                self._finish(f"Macro step {step_number} failed")
-                return
-            self.index += 1
-            self.palette.root.after(250, self._run_next)
-            return
-        if action_type != "apply_search":
-            self._finish(f"Macro step {step_number} is unsupported")
-            return
-        query = str(step.get("query", "")).strip()
-        items = resolve_action_query_items(self.palette.loader, query, limit=1)
-        if not items:
-            self._finish(f"Macro step {step_number} was not found: {query}")
-            return
-        effect = dict(items[0])
-        if effect.get("type") in {"label_color", "label_group_action"}:
-            if not self.palette._execute_label_action(effect):
-                self._finish(f"Macro step {step_number} failed")
-                return
-            self.index += 1
-            self.palette.root.after(250, self._run_next)
-            return
-        if effect.get("type") in {"timeline_action", "macro_action"}:
-            self._finish(f"Macro step {step_number} is unsupported")
-            return
-        try:
-            timestamp = execute_effect_through_adapter(self.palette, effect)
-        except Exception as exc:
-            self._finish(f"Macro step {step_number} failed: {exc}")
-            return
-        deadline = time.monotonic() + (APPLY_STATUS_TIMEOUT_MS / 1000.0)
-
-        def poll():
-            status = read_bridge_status(timestamp)
-            if status == "done":
-                self.index += 1
-                self.palette.root.after(0, self._run_next)
-                return
-            if bridge_status_is_terminal(status):
-                self._finish(f"Macro step {step_number} failed: {format_bridge_failure(status)}")
-                return
-            if time.monotonic() >= deadline:
-                self._finish(f"Macro step {step_number} timed out")
-                return
-            self.palette.root.after(APPLY_STATUS_POLL_MS, poll)
-
-        self.palette.root.after(APPLY_STATUS_INITIAL_DELAY_MS, poll)
-
-
-def run_macro(palette, name: str) -> bool:
-    macro = find_macro(name)
-    return MacroRunner(palette, macro).start() if macro else False
-
-
 def execute_configured_hotkey_action(palette, action: dict) -> bool:
     """Execute one configured action while preserving Premiere's selection/focus."""
     action_type = str(action.get("type", "")).strip().lower()
@@ -2610,9 +2441,6 @@ def execute_configured_hotkey_action(palette, action: dict) -> bool:
     if action_type == "repeat_last_action":
         previous = last_successful_action()
         return execute_configured_hotkey_action(palette, previous) if previous else False
-
-    if action_type == "run_macro":
-        return run_macro(palette, str(action.get("name", "")))
 
     if action_type == "nest":
         effect = dict(next((item for item in TIMELINE_ACTIONS if item.get("action") == "nest"), {}))
@@ -4150,10 +3978,6 @@ class EffectPalette:
             type_label = "Recent"
             icon_kind = "action"
             subtitle = effect.get("category", "Recentes")
-        elif item_type == "macro_action":
-            type_label = "Macro"
-            icon_kind = "action"
-            subtitle = effect.get("category", "Macros")
         elif is_favorite:
             type_label = "Favorite"
             icon_kind = "favorite"
@@ -4547,7 +4371,7 @@ class EffectPalette:
             def dispatch():
                 sent = send_native_shortcut(shortcut)
                 beta_report.write_event("timeline_action_dispatched", {"action": "set_label", "label_index": label_index, "sent": sent})
-                if sent and getattr(self, "_macro_runner", None) is None:
+                if sent:
                     record_successful_action(effect, confirmed_by="native_dispatch")
             self.root.after(80, dispatch)
 
@@ -4570,10 +4394,6 @@ class EffectPalette:
         if effect.get("type") == "history_action" and effect.get("action") == "execute_recent":
             action = effect.get("productAction")
             if isinstance(action, dict) and execute_configured_hotkey_action(self, action):
-                self.hide()
-            return
-        if effect.get("type") == "macro_action" and effect.get("action") == "run_macro":
-            if run_macro(self, str(effect.get("macroName", ""))):
                 self.hide()
             return
 
@@ -5910,8 +5730,6 @@ if HAS_QT:
                     {"type": "apply_search", "query": alias["alias"]},
                     self._text(f'Alvo: {alias["target"]}', f'Target: {alias["target"]}'),
                 )
-            for macro in load_macro_entries():
-                self._append_action(macro["name"], self._text("Macros", "Macros"), {"type": "run_macro", "name": macro["name"]})
 
             type_categories = {
                 "video": self._text("Efeitos de vídeo", "Video effects"),
@@ -6273,158 +6091,6 @@ if HAS_QT:
             self.accept()
 
 
-    class QtMacroEditor(QtWidgets.QDialog):
-        def __init__(self, palette, parent=None):
-            super().__init__(parent or palette.window)
-            self.palette = palette
-            self.macros = load_macro_entries()
-            self.current_index = -1
-            self.setWindowTitle("Editor de macros" if CURRENT_LANGUAGE == "pt" else "Macro editor")
-            self.resize(820, 560)
-            self.setMinimumSize(680, 440)
-            self.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
-            self._build()
-            self._refresh_macro_list()
-
-        def _text(self, pt, en):
-            return pt if CURRENT_LANGUAGE == "pt" else en
-
-        def _build(self):
-            root = QtWidgets.QVBoxLayout(self)
-            root.addWidget(QtWidgets.QLabel(self._text(
-                "As etapas aguardam automaticamente a confirmação do Premiere.",
-                "Steps automatically wait for Premiere confirmation.",
-            )))
-            content = QtWidgets.QHBoxLayout()
-            left = QtWidgets.QVBoxLayout()
-            self.macro_list = QtWidgets.QListWidget()
-            self.macro_list.currentRowChanged.connect(self._select_macro)
-            left.addWidget(self.macro_list, 1)
-            left_buttons = QtWidgets.QHBoxLayout()
-            add_macro = QtWidgets.QPushButton(self._text("Nova", "New"))
-            remove_macro = QtWidgets.QPushButton(self._text("Remover", "Remove"))
-            add_macro.clicked.connect(self._add_macro)
-            remove_macro.clicked.connect(self._remove_macro)
-            left_buttons.addWidget(add_macro)
-            left_buttons.addWidget(remove_macro)
-            left.addLayout(left_buttons)
-            content.addLayout(left, 1)
-
-            right = QtWidgets.QVBoxLayout()
-            self.name_edit = QtWidgets.QLineEdit()
-            self.name_edit.setPlaceholderText(self._text("Nome da macro", "Macro name"))
-            self.name_edit.textChanged.connect(self._update_name)
-            right.addWidget(self.name_edit)
-            self.steps_list = QtWidgets.QListWidget()
-            right.addWidget(self.steps_list, 1)
-            step_buttons = QtWidgets.QHBoxLayout()
-            add_step = QtWidgets.QPushButton(self._text("Adicionar ação", "Add action"))
-            remove_step = QtWidgets.QPushButton(self._text("Remover", "Remove"))
-            move_up = QtWidgets.QPushButton("↑")
-            move_down = QtWidgets.QPushButton("↓")
-            add_step.clicked.connect(self._add_step)
-            remove_step.clicked.connect(self._remove_step)
-            move_up.clicked.connect(lambda: self._move_step(-1))
-            move_down.clicked.connect(lambda: self._move_step(1))
-            for button in (add_step, remove_step, move_up, move_down):
-                step_buttons.addWidget(button)
-            step_buttons.addStretch(1)
-            right.addLayout(step_buttons)
-            content.addLayout(right, 2)
-            root.addLayout(content, 1)
-            buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
-            buttons.accepted.connect(self._save)
-            buttons.rejected.connect(self.reject)
-            root.addWidget(buttons)
-
-        def _refresh_macro_list(self):
-            selected = self.current_index
-            self.macro_list.blockSignals(True)
-            self.macro_list.clear()
-            for macro in self.macros:
-                self.macro_list.addItem(macro.get("name") or self._text("Sem nome", "Untitled"))
-            self.macro_list.blockSignals(False)
-            if self.macros:
-                self.macro_list.setCurrentRow(max(0, min(selected, len(self.macros) - 1)))
-            else:
-                self._select_macro(-1)
-
-        def _select_macro(self, index):
-            self.current_index = index
-            self.name_edit.blockSignals(True)
-            self.name_edit.setText(self.macros[index]["name"] if 0 <= index < len(self.macros) else "")
-            self.name_edit.blockSignals(False)
-            self._refresh_steps()
-
-        def _refresh_steps(self):
-            self.steps_list.clear()
-            if not 0 <= self.current_index < len(self.macros):
-                return
-            for step in self.macros[self.current_index]["steps"]:
-                self.steps_list.addItem(str(step.get("query") or step.get("type", "")))
-
-        def _add_macro(self):
-            self.macros.append({"name": self._text("Nova macro", "New macro"), "steps": []})
-            self.current_index = len(self.macros) - 1
-            self._refresh_macro_list()
-            self.name_edit.setFocus()
-            self.name_edit.selectAll()
-
-        def _remove_macro(self):
-            if 0 <= self.current_index < len(self.macros):
-                self.macros.pop(self.current_index)
-                self.current_index = min(self.current_index, len(self.macros) - 1)
-                self._refresh_macro_list()
-
-        def _update_name(self, text):
-            if 0 <= self.current_index < len(self.macros):
-                self.macros[self.current_index]["name"] = text
-                item = self.macro_list.item(self.current_index)
-                if item: item.setText(text or self._text("Sem nome", "Untitled"))
-
-        def _add_step(self):
-            if not 0 <= self.current_index < len(self.macros):
-                return
-            picker = QtAliasTargetPicker(self.palette, parent=self)
-            # Native Nest is intentionally excluded until it exposes a stable
-            # completion signal. Nested macros are also excluded from v1.
-            macro_names = {normalize_search_text(macro["name"]) for macro in load_macro_entries()}
-            picker.catalog = [
-                target for target in picker.catalog
-                if normalize_search_text(target["query"]) != "nest"
-                and normalize_search_text(target["query"]) not in macro_names
-            ]
-            picker._populate()
-            if picker.exec() == QtWidgets.QDialog.DialogCode.Accepted and picker.selected_query:
-                self.macros[self.current_index]["steps"].append({"type": "apply_search", "query": picker.selected_query})
-                self._refresh_steps()
-                self.steps_list.setCurrentRow(self.steps_list.count() - 1)
-
-        def _remove_step(self):
-            row = self.steps_list.currentRow()
-            if 0 <= self.current_index < len(self.macros) and row >= 0:
-                self.macros[self.current_index]["steps"].pop(row)
-                self._refresh_steps()
-
-        def _move_step(self, direction):
-            row = self.steps_list.currentRow()
-            steps = self.macros[self.current_index]["steps"] if 0 <= self.current_index < len(self.macros) else []
-            target = row + direction
-            if 0 <= row < len(steps) and 0 <= target < len(steps):
-                steps[row], steps[target] = steps[target], steps[row]
-                self._refresh_steps()
-                self.steps_list.setCurrentRow(target)
-
-        def _save(self):
-            errors = validate_macro_entries(self.macros)
-            if errors:
-                QtWidgets.QMessageBox.warning(self, self._text("Verifique as macros", "Check macros"), "\n".join(errors))
-                return
-            save_macro_entries(self.macros)
-            self.palette.loader.request_refresh(self.palette.root, self.palette._on_loader_snapshot_ready, force=True)
-            self.accept()
-
-
     class QtSettingsCenter(QtWidgets.QDialog):
         def __init__(self, palette):
             super().__init__(palette.window)
@@ -6515,19 +6181,6 @@ if HAS_QT:
             aliases_layout.addLayout(alias_buttons)
             self.tabs.addTab(aliases, self._text("Aliases", "Aliases"))
 
-            macros = QtWidgets.QWidget()
-            macros_layout = QtWidgets.QVBoxLayout(macros)
-            macros_layout.setContentsMargins(18, 18, 18, 18)
-            macros_layout.addWidget(QtWidgets.QLabel(self._text(
-                "Combine ações em sequência. O Premiere confirma cada etapa antes da próxima.",
-                "Combine actions in sequence. Premiere confirms each step before the next one.",
-            )))
-            edit_macros = QtWidgets.QPushButton(self._text("Abrir editor de macros", "Open macro editor"))
-            edit_macros.clicked.connect(self._open_macro_editor)
-            macros_layout.addWidget(edit_macros)
-            macros_layout.addStretch(1)
-            self.tabs.addTab(macros, self._text("Macros", "Macros"))
-
             diagnostics = QtWidgets.QWidget()
             diagnostics_layout = QtWidgets.QVBoxLayout(diagnostics)
             diagnostics_layout.setContentsMargins(18, 18, 18, 18)
@@ -6586,9 +6239,6 @@ if HAS_QT:
             if not alias:
                 self.aliases_table.setCurrentCell(row, 0)
                 self.aliases_table.editItem(self.aliases_table.item(row, 0))
-
-        def _open_macro_editor(self):
-            QtMacroEditor(self.palette, self).exec()
 
         def _select_current_alias_target(self):
             row = self.aliases_table.currentRow()
@@ -7517,7 +7167,7 @@ if HAS_QT:
                 def dispatch():
                     sent = send_native_shortcut(shortcut)
                     beta_report.write_event("timeline_action_dispatched", {"action": "set_label", "label_index": label_index, "sent": sent})
-                    if sent and getattr(self, "_macro_runner", None) is None:
+                    if sent:
                         record_successful_action(effect, confirmed_by="native_dispatch")
                 self.root.after(80, dispatch)
 
@@ -7537,10 +7187,6 @@ if HAS_QT:
             if effect.get("type") == "history_action" and effect.get("action") == "execute_recent":
                 action = effect.get("productAction")
                 if isinstance(action, dict) and execute_configured_hotkey_action(self, action):
-                    self.hide()
-                return
-            if effect.get("type") == "macro_action" and effect.get("action") == "run_macro":
-                if run_macro(self, str(effect.get("macroName", ""))):
                     self.hide()
                 return
             if effect.get("type") == "timeline_action" and effect.get("action") == "nest":
