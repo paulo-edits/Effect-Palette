@@ -21,6 +21,11 @@ from pathlib import Path
 from tkinter import messagebox
 from typing import Callable
 
+try:
+    import winreg
+except ImportError:
+    winreg = None
+
 import beta_report
 
 try:
@@ -110,6 +115,7 @@ SETTINGS_FILE = APPDATA / "Adobe" / "CEP" / "extensions" / "EffectPalette" / "se
 SUPPORTED_LANGUAGES = ("en", "pt")
 NEST_MODES = ("auto", "premiere", "api")
 DEFAULT_NEST_BIN = "Nested Sequences"
+DEFAULT_APP_PREFERENCES = {"animations": True}
 
 
 def _load_settings_data() -> dict:
@@ -154,6 +160,52 @@ def save_nest_preferences(mode: str) -> None:
     data = _load_settings_data()
     data["nest"] = {"mode": mode if mode in NEST_MODES else "auto"}
     _save_settings_data(data)
+
+
+def load_app_preferences() -> dict:
+    raw = _load_settings_data().get("app", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    return {"animations": raw.get("animations", DEFAULT_APP_PREFERENCES["animations"]) is not False}
+
+
+def save_app_preferences(*, animations: bool) -> None:
+    data = _load_settings_data()
+    raw = data.get("app", {})
+    if not isinstance(raw, dict):
+        raw = {}
+    raw["animations"] = bool(animations)
+    data["app"] = raw
+    _save_settings_data(data)
+
+
+def startup_registry_enabled() -> bool:
+    if not IS_WINDOWS or winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+            value, _kind = winreg.QueryValueEx(key, "FX.palette")
+        return bool(value)
+    except OSError:
+        return False
+
+
+def set_startup_registry_enabled(enabled: bool) -> bool:
+    if not IS_WINDOWS or winreg is None:
+        return False
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+            if enabled:
+                executable = Path(sys.executable if getattr(sys, "frozen", False) else sys.argv[0]).resolve()
+                winreg.SetValueEx(key, "FX.palette", 0, winreg.REG_SZ, f'"{executable}"')
+            else:
+                try:
+                    winreg.DeleteValue(key, "FX.palette")
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        return False
 
 
 CURRENT_LANGUAGE = _load_language()
@@ -204,6 +256,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "tray_toggle_palette": {"en": "Show/Hide palette", "pt": "Mostrar/Ocultar paleta"},
     "tray_debug_window": {"en": "Debug window", "pt": "Janela de debug"},
     "tray_edit_hotkeys": {"en": "Edit custom shortcuts", "pt": "Editar atalhos personalizados"},
+    "tray_settings": {"en": "Settings", "pt": "Configurações"},
     "tray_hotkeys_restart": {"en": "Restart FX.palette after saving shortcut changes.", "pt": "Reinicie o FX.palette depois de salvar os atalhos."},
     "tray_generate_beta_report": {"en": "Generate beta report", "pt": "Gerar relatorio beta"},
     "tray_open_report_folder": {"en": "Open reports folder", "pt": "Abrir pasta de relatorios"},
@@ -2022,6 +2075,27 @@ class EffectsLoader:
             return 0.0
 
 
+class PremiereExecutionAdapter:
+    """Host boundary shared by shortcuts, macros and future UXP execution."""
+
+    backend_name = "cep"
+
+    def execute(self, effect: dict) -> float:
+        return send_command(effect)
+
+    def diagnostics(self) -> dict:
+        return {
+            "backend": self.backend_name,
+            "bridge_file": str(BRIDGE_FILE),
+            "bridge_exists": BRIDGE_FILE.exists(),
+        }
+
+
+def execute_effect_through_adapter(palette, effect: dict) -> float:
+    adapter = getattr(palette, "execution_adapter", None) or PremiereExecutionAdapter()
+    return adapter.execute(effect)
+
+
 def execute_configured_hotkey_action(palette, action: dict) -> bool:
     """Execute one configured action while preserving Premiere's selection/focus."""
     action_type = str(action.get("type", "")).strip().lower()
@@ -2087,9 +2161,9 @@ def execute_configured_hotkey_action(palette, action: dict) -> bool:
     if effect.get("type") == "timeline_action" and effect.get("action") == "nest":
         if effect.get("nestMode") == "premiere":
             return bool(palette._execute_timeline_action(effect))
-        send_command(effect)
+        execute_effect_through_adapter(palette, effect)
         return True
-    send_command(effect)
+    execute_effect_through_adapter(palette, effect)
     return True
 
 
@@ -2984,6 +3058,7 @@ class EffectPalette:
 
     def __init__(self):
         self.loader = EffectsLoader()
+        self.execution_adapter = PremiereExecutionAdapter()
         self.root = None
         self.body_win = None
         self.is_open = False
@@ -3863,7 +3938,7 @@ class EffectPalette:
         self._set_apply_busy(True, f"{self._apply_action_label(effect)}: {name}")
         self.root.update_idletasks()
         try:
-            self._apply_command_timestamp = send_command(effect)
+            self._apply_command_timestamp = execute_effect_through_adapter(self, effect)
         except Exception as exc:
             self._apply_busy = False
             self.entry.configure(state="normal")
@@ -5576,6 +5651,147 @@ if HAS_QT:
             self.accept()
 
 
+    class QtSettingsCenter(QtWidgets.QDialog):
+        def __init__(self, palette):
+            super().__init__(palette.window)
+            self.palette = palette
+            self.setWindowTitle("Configurações do FX.palette" if CURRENT_LANGUAGE == "pt" else "FX.palette Settings")
+            self.resize(720, 500)
+            self.setMinimumSize(620, 420)
+            self.setModal(False)
+            self.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
+            self._build()
+            self._refresh_diagnostics()
+
+        def _text(self, pt: str, en: str) -> str:
+            return pt if CURRENT_LANGUAGE == "pt" else en
+
+        def _build(self):
+            root = QtWidgets.QVBoxLayout(self)
+            root.setContentsMargins(18, 18, 18, 16)
+            title = QtWidgets.QLabel(self._text("Configurações", "Settings"))
+            title.setObjectName("settingsTitle")
+            root.addWidget(title)
+            self.tabs = QtWidgets.QTabWidget()
+            root.addWidget(self.tabs, 1)
+
+            general = QtWidgets.QWidget()
+            form = QtWidgets.QFormLayout(general)
+            form.setContentsMargins(18, 18, 18, 18)
+            form.setSpacing(14)
+            self.language_combo = QtWidgets.QComboBox()
+            self.language_combo.addItem("Português", "pt")
+            self.language_combo.addItem("English", "en")
+            self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(CURRENT_LANGUAGE)))
+            form.addRow(self._text("Idioma", "Language"), self.language_combo)
+            self.animations_check = QtWidgets.QCheckBox(self._text("Usar animações da interface", "Use interface animations"))
+            self.animations_check.setChecked(load_app_preferences()["animations"])
+            form.addRow("", self.animations_check)
+            self.startup_check = QtWidgets.QCheckBox(self._text("Iniciar com o Windows", "Start with Windows"))
+            self.startup_check.setChecked(startup_registry_enabled())
+            form.addRow("", self.startup_check)
+            form.addRow(QtWidgets.QLabel(self._text(
+                "O idioma é aplicado completamente na próxima inicialização.",
+                "Language changes are fully applied on the next launch.",
+            )))
+            self.tabs.addTab(general, self._text("Geral", "General"))
+
+            shortcuts = QtWidgets.QWidget()
+            shortcut_layout = QtWidgets.QVBoxLayout(shortcuts)
+            shortcut_layout.setContentsMargins(18, 18, 18, 18)
+            shortcut_layout.addWidget(QtWidgets.QLabel(self._text(
+                "Pesquise todas as ações e atribua combinações globais, incluindo F13–F24 para Stream Deck.",
+                "Search every action and assign global combinations, including F13–F24 for Stream Deck.",
+            )))
+            edit_shortcuts = QtWidgets.QPushButton(self._text("Abrir editor de atalhos", "Open shortcut editor"))
+            edit_shortcuts.clicked.connect(self.palette.show_hotkey_editor)
+            shortcut_layout.addWidget(edit_shortcuts)
+            shortcut_layout.addStretch(1)
+            self.tabs.addTab(shortcuts, self._text("Atalhos", "Shortcuts"))
+
+            diagnostics = QtWidgets.QWidget()
+            diagnostics_layout = QtWidgets.QVBoxLayout(diagnostics)
+            diagnostics_layout.setContentsMargins(18, 18, 18, 18)
+            self.diagnostics_tree = QtWidgets.QTreeWidget()
+            self.diagnostics_tree.setHeaderLabels((self._text("Componente", "Component"), self._text("Estado", "Status"), self._text("Detalhes", "Details")))
+            self.diagnostics_tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            self.diagnostics_tree.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            self.diagnostics_tree.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            diagnostics_layout.addWidget(self.diagnostics_tree, 1)
+            refresh = QtWidgets.QPushButton(self._text("Atualizar diagnóstico", "Refresh diagnostics"))
+            refresh.clicked.connect(self._refresh_diagnostics)
+            diagnostics_layout.addWidget(refresh)
+            self.tabs.addTab(diagnostics, self._text("Diagnóstico", "Diagnostics"))
+
+            footer = QtWidgets.QHBoxLayout()
+            footer.addStretch(1)
+            cancel = QtWidgets.QPushButton(self._text("Cancelar", "Cancel"))
+            cancel.clicked.connect(self.close)
+            save = QtWidgets.QPushButton(self._text("Salvar", "Save"))
+            save.setDefault(True)
+            save.clicked.connect(self._save)
+            footer.addWidget(cancel)
+            footer.addWidget(save)
+            root.addLayout(footer)
+            self.setStyleSheet("""
+                QDialog, QWidget { background: #17171b; color: #f1f1f4; }
+                QLabel#settingsTitle { font-size: 20px; font-weight: 700; padding-bottom: 8px; }
+                QTabWidget::pane { border: 1px solid #383841; border-radius: 8px; background: #1d1d22; }
+                QTabBar::tab { background: #24242b; padding: 9px 16px; margin-right: 3px; border-radius: 6px; }
+                QTabBar::tab:selected { background: #3541a5; }
+                QComboBox { background: #27272e; border: 1px solid #41414b; border-radius: 6px; padding: 7px; min-width: 240px; }
+                QTreeWidget { background: #202026; border: 1px solid #383841; border-radius: 6px; }
+                QTreeWidget::item { padding: 6px; }
+                QHeaderView::section { background: #292930; padding: 7px; border: 0; }
+                QPushButton { background: #2c2c34; border: 1px solid #44444f; border-radius: 6px; padding: 8px 13px; }
+                QPushButton:hover { background: #393943; }
+            """)
+
+        def _diagnostic_row(self, name: str, healthy: bool, details: str):
+            status = self._text("OK", "OK") if healthy else self._text("Atenção", "Attention")
+            item = QtWidgets.QTreeWidgetItem((name, status, details))
+            item.setForeground(1, QtGui.QColor("#78dc9b" if healthy else "#f5a623"))
+            self.diagnostics_tree.addTopLevelItem(item)
+
+        def _refresh_diagnostics(self):
+            self.diagnostics_tree.clear()
+            snapshot = self.palette.loader.snapshot
+            self._diagnostic_row("Premiere Pro", premiere_is_running(), self._text("Processo detectado", "Process detected"))
+            self._diagnostic_row(self._text("Catálogo", "Catalog"), snapshot.source != "fallback", f"{snapshot.count} items · {snapshot.source}")
+            self._diagnostic_row("CEP Bridge", BRIDGE_FILE.parent.exists(), str(BRIDGE_FILE))
+            _nest_shortcut, kys_file = find_premiere_command_shortcut("cmd.clip.nestify")
+            self._diagnostic_row(self._text("Perfil de atalhos", "Shortcut profile"), kys_file is not None, str(kys_file or "—"))
+            listener = getattr(self.palette, "hotkey_listener", None)
+            registered = len(listener._registered_hotkey_ids) if listener is not None else 0
+            self._diagnostic_row(self._text("Atalhos globais", "Global shortcuts"), registered > 0, self._text(f"{registered} registrados", f"{registered} registered"))
+            adapter = self.palette.execution_adapter.diagnostics()
+            self._diagnostic_row(self._text("Executor do Premiere", "Premiere executor"), True, adapter["backend"].upper())
+
+        def _save(self):
+            previous_language = CURRENT_LANGUAGE
+            selected_language = str(self.language_combo.currentData())
+            if selected_language != previous_language:
+                set_language(selected_language)
+            # Nest method selection is intentionally automatic. The concrete
+            # Premiere/API modes remain implementation details and fallbacks.
+            save_nest_preferences("auto")
+            animations = self.animations_check.isChecked()
+            save_app_preferences(animations=animations)
+            self.palette.animations_enabled = animations
+            startup_ok = set_startup_registry_enabled(self.startup_check.isChecked())
+            if not startup_ok and IS_WINDOWS:
+                QtWidgets.QMessageBox.warning(self, "FX.palette", self._text(
+                    "As preferências foram salvas, mas não foi possível alterar a inicialização com o Windows.",
+                    "Preferences were saved, but Windows startup could not be changed.",
+                ))
+            elif selected_language != previous_language:
+                QtWidgets.QMessageBox.information(self, "FX.palette", self._text(
+                    "Configurações salvas. Reinicie o FX.palette para aplicar o idioma em toda a interface.",
+                    "Settings saved. Restart FX.palette to apply the language throughout the interface.",
+                ))
+            self.accept()
+
+
     class QtPaletteWindow(QtWidgets.QWidget):
         def __init__(self, palette):
             super().__init__(None)
@@ -5613,6 +5829,8 @@ if HAS_QT:
             self.app.setQuitOnLastWindowClosed(False)
             self.root = QtRootAdapter(self.app)
             self.loader = EffectsLoader()
+            self.execution_adapter = PremiereExecutionAdapter()
+            self.animations_enabled = load_app_preferences()["animations"]
             self.is_open = False
             self._active_category = None
             self._current_results: list[dict] = []
@@ -6014,7 +6232,7 @@ if HAS_QT:
                     row_widget = QtResultRowWidget(model)
                     self.results_list.setItemWidget(item, row_widget)
                     self._row_widgets.append(row_widget)
-                    if start < 12:
+                    if self.animations_enabled and start < 12:
                         row_widget.animate_in(min(90, len(self._row_widgets) * 10))
                 if start == 0 and self._row_widgets:
                     self.results_list.setCurrentRow(0)
@@ -6166,7 +6384,7 @@ if HAS_QT:
             self._set_apply_busy(True, f"{action}: {name}")
             self.app.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
             try:
-                self._apply_command_timestamp = send_command(effect)
+                self._apply_command_timestamp = execute_effect_through_adapter(self, effect)
             except Exception as exc:
                 self._apply_busy = False
                 self.apply_progress.hide()
@@ -6497,6 +6715,9 @@ if HAS_QT:
                 self.window.setFixedSize(FIXED_SEARCH_WINDOW_WIDTH, target_height)
 
         def _animate_window_height(self, target_height: int):
+            if not self.animations_enabled:
+                self.window.setFixedSize(FIXED_SEARCH_WINDOW_WIDTH, target_height)
+                return
             if self._geometry_animation is not None:
                 self._geometry_animation.stop()
             start = self.window.geometry()
@@ -6639,6 +6860,9 @@ if HAS_QT:
             self._animate_window_geometry(self.window.geometry().translated(0, 7), CLOSE_ANIMATION_MS, opening=False)
 
         def _animate_window_geometry(self, target: QtCore.QRect, duration_ms: int, *, opening: bool):
+            if not self.animations_enabled:
+                self.window.setGeometry(target)
+                return
             if self._geometry_animation is not None:
                 self._geometry_animation.stop()
             animation = QtCore.QPropertyAnimation(self.window, b"geometry", self.window)
@@ -6653,6 +6877,11 @@ if HAS_QT:
             self._geometry_animation = animation
 
         def _animate_window_opacity(self, target: float, duration_ms: int, easing, on_complete=None):
+            if not self.animations_enabled:
+                self.window.setWindowOpacity(target)
+                if on_complete is not None:
+                    on_complete()
+                return
             start = self.window.windowOpacity()
             animation = QtCore.QVariantAnimation(self.window)
             animation.setDuration(duration_ms)
@@ -6688,6 +6917,17 @@ if HAS_QT:
             editor.show()
             editor.raise_()
             editor.activateWindow()
+
+        def show_settings_center(self):
+            center = getattr(self, "_settings_center", None)
+            if center is None or not center.isVisible():
+                center = QtSettingsCenter(self)
+                center.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
+                center.destroyed.connect(lambda: setattr(self, "_settings_center", None))
+                self._settings_center = center
+            center.show()
+            center.raise_()
+            center.activateWindow()
 
         def show_message(self, title: str, text: str, *, error: bool = False):
             box = QtWidgets.QMessageBox(self.window)
@@ -7034,6 +7274,13 @@ class SystemTrayController:
     def _show_debug(self, icon=None, item=None):
         self._run_on_tk(self.debug.show)
 
+    def _show_settings(self, icon=None, item=None):
+        editor = getattr(self.palette, "show_settings_center", None)
+        if callable(editor):
+            self._run_on_tk(editor)
+        else:
+            self._edit_hotkeys(icon, item)
+
     def _edit_hotkeys(self, icon=None, item=None):
         def open_settings():
             editor = getattr(self.palette, "show_hotkey_editor", None)
@@ -7132,6 +7379,7 @@ class SystemTrayController:
             menu = pystray.Menu(
                 pystray.MenuItem(tr("tray_open_palette"), self._show_palette, default=True),
                 pystray.MenuItem(tr("tray_toggle_palette"), self._toggle_palette),
+                pystray.MenuItem(tr("tray_settings"), self._show_settings),
                 pystray.MenuItem(tr("tray_debug_window"), self._show_debug),
                 pystray.MenuItem(tr("tray_edit_hotkeys"), self._edit_hotkeys),
                 pystray.Menu.SEPARATOR,

@@ -25,7 +25,8 @@ const LOG_FILE      = path.join(DATA_DIR, "premiere_diagnose.txt");
 const WORKER_LOG_FILE = path.join(DATA_DIR, "worker.log");
 const SELECTION_FILE = path.join(DATA_DIR, "current_selection.json");
 const HOST_JSX      = path.join(EXT_DIR, "scripts", "host.jsx");
-const MAX_WORKER_LOG_BYTES = 256 * 1024;
+const MAX_WORKER_LOG_BYTES = 128 * 1024;
+let workerLogWritesSinceTrim = 0;
 const PROJECT_IDENTITY_CHECK_INTERVAL_MS = 3000;
 const PROJECT_ITEMS_REFRESH_INTERVAL_MS = 45000;
 
@@ -117,6 +118,11 @@ function fileLog(msg) {
     const line = new Date().toISOString().slice(11,19) + " " + msg + "\n";
     // appendFileSync é mais seguro que writeFileSync para logs — não trunca o arquivo
     fs.appendFileSync(WORKER_LOG_FILE, line, { encoding: "utf8", flag: "a" });
+    workerLogWritesSinceTrim++;
+    if (workerLogWritesSinceTrim >= 50) {
+      workerLogWritesSinceTrim = 0;
+      trimWorkerLogOnStartup();
+    }
   } catch(e) {}
 }
 
@@ -142,6 +148,10 @@ function trimWorkerLogOnStartup() {
 function clearLogFiles() {
   try { writeSafe(WORKER_LOG_FILE, ""); } catch (e1) {}
   try { writeSafe(LOG_FILE, ""); } catch (e2) {}
+}
+
+function isRoutineRefresh(reason) {
+  return !!reason && String(reason).toLowerCase().indexOf("peri") >= 0;
 }
 
 function evalHostScript(script, callback) {
@@ -501,8 +511,9 @@ function exportPresets() {
 function exportProjectItems(reason) {
   if (projectItemsRefreshPending) return;
   projectItemsRefreshPending = true;
+  const quiet = isRoutineRefresh(reason);
 
-  log("Exportando itens do projeto" + (reason ? " (" + reason + ")" : "") + "...");
+  if (!quiet) log("Exportando itens do projeto" + (reason ? " (" + reason + ")" : "") + "...");
 
   evalHostScript("getProjectItemsListSafe()", function(result) {
     projectItemsRefreshPending = false;
@@ -521,7 +532,7 @@ function exportProjectItems(reason) {
 
       writeSafe(PROJECT_ITEMS_FILE, JSON.stringify(payload, null, 2));
       lastProjectItemsRefreshAt = Date.now();
-      log("✓ " + items.length + " itens do projeto exportados", "ok");
+      if (!quiet) log("✓ " + items.length + " itens do projeto exportados", "ok");
     } catch (e) {
       log("Erro JSON em itens do projeto: " + e.message, "err");
     }
@@ -529,7 +540,8 @@ function exportProjectItems(reason) {
 }
 
 function exportSequences(reason) {
-  log("Exportando sequências" + (reason ? " (" + reason + ")" : "") + "...");
+  const quiet = isRoutineRefresh(reason);
+  if (!quiet) log("Exportando sequências" + (reason ? " (" + reason + ")" : "") + "...");
 
   evalHostScript("getSequencesListSafe()", function(result) {
     if (!result || result === "EvalScript error." || result.indexOf("Error") === 0) {
@@ -546,7 +558,7 @@ function exportSequences(reason) {
       };
 
       writeSafe(SEQUENCES_FILE, JSON.stringify(payload, null, 2));
-      log("✓ " + sequences.length + " sequência(s) exportada(s)", "ok");
+      if (!quiet) log("✓ " + sequences.length + " sequência(s) exportada(s)", "ok");
     } catch (e) {
       log("Erro JSON em sequências: " + e.message, "err");
     }
@@ -554,7 +566,8 @@ function exportSequences(reason) {
 }
 
 function exportFavorites(reason) {
-  log("Exportando favoritos" + (reason ? " (" + reason + ")" : "") + "...");
+  const quiet = isRoutineRefresh(reason);
+  if (!quiet) log("Exportando favoritos" + (reason ? " (" + reason + ")" : "") + "...");
 
   evalHostScript("getTemplateFavoritesListSafe()", function(result) {
     if (!result || result === "EvalScript error." || result.indexOf("Error") === 0) {
@@ -574,7 +587,7 @@ function exportFavorites(reason) {
         sourceProjectPath: payload.sourceProjectPath || "",
         items: payload.items || [],
       }, null, 2));
-      log("✓ " + ((payload.items || []).length) + " favorito(s) exportado(s)", "ok");
+      if (!quiet) log("✓ " + ((payload.items || []).length) + " favorito(s) exportado(s)", "ok");
     } catch (e) {
       log("Erro JSON em favoritos: " + e.message, "err");
     }

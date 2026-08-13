@@ -398,3 +398,33 @@ def test_save_custom_hotkeys_preserves_other_settings(tmp_path, monkeypatch):
     assert saved["language"] == "pt"
     assert saved["nest"] == {"mode": "auto"}
     assert saved["hotkeys"] == entries
+
+
+def test_save_app_preferences_preserves_other_settings(tmp_path, monkeypatch):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps({"language": "pt", "hotkeys": [{"name": "Test"}]}), encoding="utf-8")
+    monkeypatch.setattr(app, "SETTINGS_FILE", settings_file)
+
+    app.save_app_preferences(animations=False)
+
+    saved = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert saved["language"] == "pt"
+    assert saved["hotkeys"] == [{"name": "Test"}]
+    assert app.load_app_preferences() == {"animations": False}
+
+
+def test_execution_adapter_is_used_for_effect_commands(monkeypatch):
+    calls = []
+
+    class Adapter:
+        def execute(self, effect):
+            calls.append(effect)
+            return 123.0
+
+    palette = type("Palette", (), {"execution_adapter": Adapter()})()
+    effect = {"name": "Gaussian Blur", "type": "video"}
+
+    timestamp = app.execute_effect_through_adapter(palette, effect)
+
+    assert timestamp == 123.0
+    assert calls == [effect]

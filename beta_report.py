@@ -39,6 +39,8 @@ def _documents_dir() -> Path:
 REPORT_DIR = _documents_dir() / REPORT_DIR_NAME
 APP_LOG_FILE = REPORT_DIR / "effect_palette_app.log"
 EVENTS_FILE = REPORT_DIR / "telemetry_events.jsonl"
+MAX_APP_LOG_BYTES = 256 * 1024
+MAX_EVENTS_LOG_BYTES = 512 * 1024
 
 
 def ensure_report_dir() -> Path:
@@ -50,27 +52,41 @@ def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _append_bounded(file_path: Path, text: str, max_bytes: int) -> None:
+    ensure_report_dir()
+    try:
+        if file_path.exists() and file_path.stat().st_size >= max_bytes:
+            keep_bytes = max_bytes // 2
+            with file_path.open("rb") as source:
+                source.seek(max(0, file_path.stat().st_size - keep_bytes))
+                tail = source.read()
+            first_newline = tail.find(b"\n")
+            if first_newline >= 0:
+                tail = tail[first_newline + 1:]
+            file_path.write_bytes(tail)
+        with file_path.open("a", encoding="utf-8") as file_obj:
+            file_obj.write(text)
+    except Exception:
+        pass
+
+
 def log_app(message: str, level: str = "INFO") -> None:
     try:
-        ensure_report_dir()
         line = f"{_now_iso()} [{level}] {message}\n"
-        with APP_LOG_FILE.open("a", encoding="utf-8") as f:
-            f.write(line)
+        _append_bounded(APP_LOG_FILE, line, MAX_APP_LOG_BYTES)
     except Exception:
         pass
 
 
 def write_event(event_type: str, payload: dict[str, Any] | None = None) -> None:
     try:
-        ensure_report_dir()
         event = {
             "timestamp": _now_iso(),
             "session_id": SESSION_ID,
             "event": event_type,
             "payload": payload or {},
         }
-        with EVENTS_FILE.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+        _append_bounded(EVENTS_FILE, json.dumps(event, ensure_ascii=False) + "\n", MAX_EVENTS_LOG_BYTES)
     except Exception:
         pass
 
@@ -89,9 +105,7 @@ def start_session(extension_dir: Path, ext_data: Path) -> None:
 def log_exception(context: str, exc: BaseException) -> None:
     log_app(f"{context}: {exc}", "ERROR")
     try:
-        ensure_report_dir()
-        with APP_LOG_FILE.open("a", encoding="utf-8") as f:
-            f.write(traceback.format_exc() + "\n")
+        _append_bounded(APP_LOG_FILE, traceback.format_exc() + "\n", MAX_APP_LOG_BYTES)
     except Exception:
         pass
     write_event("exception", {"context": context, "error": str(exc)})

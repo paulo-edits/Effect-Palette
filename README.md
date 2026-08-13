@@ -90,7 +90,7 @@ No Windows 11, a janela Qt usa cantos, moldura escura e sombra fornecidos pelo D
   - `Full`: `Python + UXP` para Premiere Pro `25.6+`
   - `Lite`: `Python + CEP` para versoes antigas
 
-Para mais contexto tecnico e estado atual do projeto, veja [RELATORIO_EFFECT_PALETTE.md](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/RELATORIO_EFFECT_PALETTE.md).
+A separacao entre produto, executor CEP e o futuro executor UXP esta documentada em [ARCHITECTURE.md](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/ARCHITECTURE.md).
 
 ## Custom keyboard shortcuts and Stream Deck
 
