@@ -181,6 +181,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "status_shortcut_unavailable": {"en": "Nest has no keyboard shortcut in Premiere", "pt": "Nest nao possui atalho configurado no Premiere"},
     "status_premiere_window_unavailable": {"en": "Premiere window unavailable", "pt": "Janela do Premiere indisponivel"},
     "status_label_shortcut_unavailable": {"en": "Label shortcut unavailable", "pt": "Atalho de label indisponivel"},
+    "label_select_group": {"en": "Select current label group", "pt": "Selecionar grupo da label atual"},
+    "label_select_group_desc": {"en": "Select every timeline clip with the same label as the selected clip", "pt": "Seleciona todos os clipes da timeline com a mesma label do clipe selecionado"},
     "no_results_helper": {"en": "No results", "pt": "Nenhum resultado"},
     "action_applying": {"en": "Applying", "pt": "Aplicando"},
     "action_applying_preset": {"en": "Applying preset", "pt": "Aplicando preset"},
@@ -201,6 +203,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "tray_open_palette": {"en": "Open palette", "pt": "Abrir paleta"},
     "tray_toggle_palette": {"en": "Show/Hide palette", "pt": "Mostrar/Ocultar paleta"},
     "tray_debug_window": {"en": "Debug window", "pt": "Janela de debug"},
+    "tray_edit_hotkeys": {"en": "Edit custom shortcuts", "pt": "Editar atalhos personalizados"},
+    "tray_hotkeys_restart": {"en": "Restart FX.palette after saving shortcut changes.", "pt": "Reinicie o FX.palette depois de salvar os atalhos."},
     "tray_generate_beta_report": {"en": "Generate beta report", "pt": "Gerar relatorio beta"},
     "tray_open_report_folder": {"en": "Open reports folder", "pt": "Abrir pasta de relatorios"},
     "tray_language": {"en": "Language", "pt": "Idioma"},
@@ -522,6 +526,7 @@ class HotkeySpec:
     vk: int
     requires_premiere_focus: bool
     callback_name: str
+    action: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -530,6 +535,106 @@ class PremiereCommandShortcut:
     ctrl: bool = False
     alt: bool = False
     shift: bool = False
+
+
+HOTKEY_MODIFIER_NAMES = {
+    "ctrl": MOD_CONTROL,
+    "control": MOD_CONTROL,
+    "alt": MOD_ALT,
+    "shift": MOD_SHIFT,
+}
+
+HOTKEY_PUNCTUATION_VKS = {
+    ";": 0xBA, "=": 0xBB, ",": 0xBC, "-": 0xBD, ".": 0xBE,
+    "/": 0xBF, "`": 0xC0, "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE,
+}
+HOTKEY_VK_PUNCTUATION = {vk: key for key, vk in HOTKEY_PUNCTUATION_VKS.items()}
+
+
+def parse_hotkey_shortcut(shortcut: str) -> tuple[int, int] | None:
+    parts = [part.strip().lower() for part in str(shortcut or "").split("+") if part.strip()]
+    if not parts:
+        return None
+    modifiers = MOD_NOREPEAT
+    key_name = None
+    for part in parts:
+        if part in HOTKEY_MODIFIER_NAMES:
+            modifiers |= HOTKEY_MODIFIER_NAMES[part]
+        elif key_name is None:
+            key_name = part
+        else:
+            return None
+    if not key_name:
+        return None
+    if len(key_name) == 1 and key_name.isalnum():
+        vk = ord(key_name.upper())
+    elif key_name in HOTKEY_PUNCTUATION_VKS:
+        vk = HOTKEY_PUNCTUATION_VKS[key_name]
+    elif key_name == "space":
+        vk = VK_SPACE
+    elif re.fullmatch(r"f(?:[1-9]|1[0-9]|2[0-4])", key_name):
+        vk = 0x70 + int(key_name[1:]) - 1
+    else:
+        return None
+    return modifiers, vk
+
+
+def hotkey_spec_to_pynput(spec: HotkeySpec) -> str:
+    parts = []
+    if spec.modifiers & MOD_CONTROL:
+        parts.append("<ctrl>")
+    if spec.modifiers & MOD_ALT:
+        parts.append("<alt>")
+    if spec.modifiers & MOD_SHIFT:
+        parts.append("<shift>")
+    if spec.vk == VK_SPACE:
+        parts.append("<space>")
+    elif 0x70 <= spec.vk <= 0x87:
+        parts.append(f"<f{spec.vk - 0x70 + 1}>")
+    elif spec.vk in HOTKEY_VK_PUNCTUATION:
+        parts.append(HOTKEY_VK_PUNCTUATION[spec.vk])
+    else:
+        parts.append(chr(spec.vk).lower())
+    return "+".join(parts)
+
+
+def load_custom_hotkey_specs(start_id: int = 100) -> list[HotkeySpec]:
+    raw_entries = _load_settings_data().get("hotkeys", [])
+    if not isinstance(raw_entries, list):
+        return []
+    specs = []
+    for offset, entry in enumerate(raw_entries):
+        if not isinstance(entry, dict) or entry.get("enabled", True) is False:
+            continue
+        parsed = parse_hotkey_shortcut(entry.get("shortcut", ""))
+        action = entry.get("action")
+        if parsed is None or not isinstance(action, dict):
+            continue
+        modifiers, vk = parsed
+        specs.append(HotkeySpec(
+            id=start_id + offset,
+            name=str(entry.get("name") or f"custom_{offset + 1}"),
+            modifiers=modifiers,
+            vk=vk,
+            requires_premiere_focus=bool(entry.get("requiresPremiereFocus", True)),
+            callback_name="custom_action",
+            action=dict(action),
+        ))
+    return specs
+
+
+def load_custom_hotkey_entries() -> list[dict]:
+    """Return editable copies of the user-defined shortcut entries."""
+    raw_entries = _load_settings_data().get("hotkeys", [])
+    if not isinstance(raw_entries, list):
+        return []
+    return [dict(entry) for entry in raw_entries if isinstance(entry, dict)]
+
+
+def save_custom_hotkey_entries(entries: list[dict]) -> None:
+    data = _load_settings_data()
+    data["hotkeys"] = entries
+    _save_settings_data(data)
 
 
 def _xml_bool(value: str | None) -> bool:
@@ -588,6 +693,43 @@ def find_premiere_command_shortcut(command_name: str) -> tuple[PremiereCommandSh
         if shortcut is not None:
             return shortcut, candidate
     return None, None
+
+
+def load_premiere_shortcut_conflicts() -> dict[tuple[int, int], tuple[str, ...]]:
+    """Index shortcuts from the most recently used Premiere .kys profile."""
+    documents = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents"
+    shortcuts_root = documents / "Adobe" / "Premiere Pro"
+    try:
+        candidates = sorted(shortcuts_root.glob("*/Profile-*/Win/*.kys"), key=lambda path: path.stat().st_mtime, reverse=True)
+    except OSError:
+        return {}
+    for candidate in candidates:
+        try:
+            root = ET.parse(candidate).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        conflicts: dict[tuple[int, int], list[str]] = {}
+        for item in root.iter():
+            command_name = (item.findtext("commandname", "") or "").strip()
+            try:
+                vk = int(item.findtext("virtualkey", "0")) & 0xFFFF
+            except (TypeError, ValueError):
+                continue
+            if ord("a") <= vk <= ord("z"):
+                vk = ord(chr(vk).upper())
+            if not command_name or not 0 < vk <= 0xFF:
+                continue
+            modifiers = MOD_NOREPEAT
+            if _xml_bool(item.findtext("modifier.ctrl")):
+                modifiers |= MOD_CONTROL
+            if _xml_bool(item.findtext("modifier.alt")):
+                modifiers |= MOD_ALT
+            if _xml_bool(item.findtext("modifier.shift")):
+                modifiers |= MOD_SHIFT
+            conflicts.setdefault((modifiers, vk), []).append(command_name)
+        if conflicts:
+            return {key: tuple(dict.fromkeys(names)) for key, names in conflicts.items()}
+    return {}
 
 
 def send_native_shortcut(shortcut: PremiereCommandShortcut) -> bool:
@@ -1030,7 +1172,7 @@ def parse_slash_command(query: str) -> tuple[str, str | None, bool]:
     return remainder, SLASH_COMMAND_CATEGORIES[word], True
 
 
-LABEL_COMMAND_WORDS = {"label", "labels", "lbl", "etiqueta", "etiquetas", "rotulo", "rotulos"}
+LABEL_COMMAND_WORDS = {"l", "label", "labels", "lbl", "etiqueta", "etiquetas", "rotulo", "rotulos"}
 # Label names and colors are user-configurable. They are loaded from the same
 # Premiere profile that owns the active keyboard-shortcut preset.
 LABEL_COLOR_COUNT = 16
@@ -1100,10 +1242,17 @@ def parse_label_command(query: str) -> str | None:
 
 
 def build_label_color_items(filter_text: str) -> list[dict]:
-    items = [dict(item) for item in load_premiere_label_preferences()]
+    items = [{
+        "name": tr("label_select_group"),
+        "searchText": "Select current label group Selecionar grupo da label atual",
+        "category": "Label",
+        "type": "label_group_action",
+        "action": "select_label_group",
+    }]
+    items.extend(dict(item) for item in load_premiere_label_preferences())
     if filter_text:
         normalized = normalize_search_text(filter_text)
-        items = [item for item in items if normalized in normalize_search_text(item["name"])]
+        items = [item for item in items if normalized in normalize_search_text(item.get("searchText") or item["name"])]
     return items
 
 
@@ -1843,6 +1992,77 @@ class EffectsLoader:
             return file_path.stat().st_mtime
         except Exception:
             return 0.0
+
+
+def execute_configured_hotkey_action(palette, action: dict) -> bool:
+    """Execute one configured action while preserving Premiere's selection/focus."""
+    action_type = str(action.get("type", "")).strip().lower()
+    premiere_hwnd = foreground_window_handle_native()
+    if premiere_hwnd:
+        palette._previous_foreground_hwnd = premiere_hwnd
+
+    if action_type == "open_search":
+        query = str(action.get("query", ""))
+        palette.show()
+
+        def fill_search():
+            if hasattr(palette, "_set_search_text"):
+                palette._set_search_text(query)
+            else:
+                palette.entry.setText(query)
+            palette._refresh_list()
+
+        palette.root.after(0, fill_search)
+        return True
+
+    if action_type == "nest":
+        effect = dict(next((item for item in TIMELINE_ACTIONS if item.get("action") == "nest"), {}))
+        if not effect:
+            return False
+        effect.update({
+            "nestMode": resolve_nest_mode("auto"),
+            "nestName": str(action.get("name", "")).strip(),
+            "nestBin": DEFAULT_NEST_BIN,
+        })
+    elif action_type == "label":
+        try:
+            label_index = int(action.get("labelIndex"))
+        except (TypeError, ValueError):
+            return False
+        if not 0 <= label_index < LABEL_COLOR_COUNT:
+            return False
+        effect = dict(load_premiere_label_preferences()[label_index])
+    elif action_type == "select_label_group":
+        effect = {
+            "name": tr("label_select_group"),
+            "type": "label_group_action",
+            "action": "select_label_group",
+        }
+    elif action_type == "apply_search":
+        query = str(action.get("query", "")).strip()
+        if not query:
+            return False
+        result = palette.loader.search(query, limit=1)
+        if not result.items:
+            beta_report.write_event("custom_hotkey_action_failed", {"type": action_type, "reason": "not_found", "query": query})
+            return False
+        effect = dict(result.items[0])
+        if effect.get("action") == "nest":
+            effect.update({"nestMode": resolve_nest_mode("auto"), "nestName": "", "nestBin": DEFAULT_NEST_BIN})
+        if effect.get("type") in {"transition_video", "transition_audio"}:
+            effect["transitionPlacement"] = "auto"
+    else:
+        return False
+
+    if effect.get("type") in {"label_color", "label_group_action"}:
+        return bool(palette._execute_label_action(effect))
+    if effect.get("type") == "timeline_action" and effect.get("action") == "nest":
+        if effect.get("nestMode") == "premiere":
+            return bool(palette._execute_timeline_action(effect))
+        send_command(effect)
+        return True
+    send_command(effect)
+    return True
 
 
 def write_safe(file_path: Path, content: str):
@@ -3316,6 +3536,10 @@ class EffectPalette:
             type_label = "Label"
             icon_kind = "effect"
             subtitle = effect.get("labelColor", "")
+        elif item_type == "label_group_action":
+            type_label = "Action"
+            icon_kind = "action"
+            subtitle = tr("label_select_group_desc")
         elif item_type == "timeline_action":
             type_label = "Action"
             icon_kind = "action"
@@ -3676,10 +3900,11 @@ class EffectPalette:
         return True
 
     def _execute_label_action(self, effect: dict) -> bool:
-        if effect.get("type") != "label_color":
+        effect_type = effect.get("type")
+        if effect_type not in {"label_color", "label_group_action"}:
             return False
-        label_index = int(effect.get("labelIndex", 0))
-        command_name = f"cmd.edit.label.{label_index}"
+        label_index = int(effect.get("labelIndex", 0)) if effect_type == "label_color" else None
+        command_name = f"cmd.edit.label.{label_index}" if label_index is not None else "cmd.edit.labelgroup"
         shortcut, shortcut_file = find_premiere_command_shortcut(command_name)
         if shortcut is None:
             self.status_label.config(text=tr("status_label_shortcut_unavailable"))
@@ -4710,6 +4935,580 @@ if HAS_QT:
             )
 
 
+    class QtHotkeyEditor(QtWidgets.QDialog):
+        ACTIONS = (
+            ("apply_search", "Aplicar efeito/preset", "Apply effect/preset"),
+            ("nest", "Criar sequência aninhada", "Create nested sequence"),
+            ("label", "Aplicar label", "Apply label"),
+            ("select_label_group", "Selecionar grupo da label", "Select label group"),
+            ("open_search", "Abrir busca preenchida", "Open filled search"),
+        )
+
+        def __init__(self, palette):
+            super().__init__(palette.window)
+            self.palette = palette
+            self.rows: list[dict] = []
+            self.setWindowTitle("Atalhos personalizados" if CURRENT_LANGUAGE == "pt" else "Custom shortcuts")
+            self.setModal(False)
+            self.resize(880, 480)
+            self.setMinimumSize(720, 360)
+            self.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
+            self._build()
+            self._load()
+
+        def _text(self, pt: str, en: str) -> str:
+            return pt if CURRENT_LANGUAGE == "pt" else en
+
+        def _build(self):
+            root = QtWidgets.QVBoxLayout(self)
+            root.setContentsMargins(18, 18, 18, 16)
+            root.setSpacing(12)
+            title = QtWidgets.QLabel(self._text("Atalhos personalizados", "Custom shortcuts"))
+            title.setStyleSheet("font-size: 20px; font-weight: 700;")
+            root.addWidget(title)
+            help_label = QtWidgets.QLabel(self._text(
+                "Use combinações como Ctrl+Alt+B, Shift+F8 ou Ctrl+1. Os atalhos são globais e, por padrão, só funcionam com o Premiere em foco.",
+                "Use combinations such as Ctrl+Alt+B, Shift+F8, or Ctrl+1. Shortcuts are global and, by default, only work while Premiere is focused.",
+            ))
+            help_label.setWordWrap(True)
+            help_label.setStyleSheet("color: #a8a8b3;")
+            root.addWidget(help_label)
+
+            headers = QtWidgets.QHBoxLayout()
+            for text_value, stretch in ((self._text("Nome", "Name"), 2), (self._text("Atalho", "Shortcut"), 2), (self._text("Ação", "Action"), 3), (self._text("Alvo / opção", "Target / option"), 3)):
+                label = QtWidgets.QLabel(text_value)
+                label.setStyleSheet("font-weight: 600; color: #c8c8d0;")
+                headers.addWidget(label, stretch)
+            headers.addSpacing(76)
+            root.addLayout(headers)
+
+            self.scroll = QtWidgets.QScrollArea()
+            self.scroll.setWidgetResizable(True)
+            self.scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+            self.rows_widget = QtWidgets.QWidget()
+            self.rows_layout = QtWidgets.QVBoxLayout(self.rows_widget)
+            self.rows_layout.setContentsMargins(0, 0, 0, 0)
+            self.rows_layout.setSpacing(8)
+            self.rows_layout.addStretch(1)
+            self.scroll.setWidget(self.rows_widget)
+            root.addWidget(self.scroll, 1)
+
+            footer = QtWidgets.QHBoxLayout()
+            add_button = QtWidgets.QPushButton(self._text("+ Adicionar atalho", "+ Add shortcut"))
+            add_button.clicked.connect(lambda: self._add_row({}))
+            footer.addWidget(add_button)
+            footer.addStretch(1)
+            cancel_button = QtWidgets.QPushButton(self._text("Cancelar", "Cancel"))
+            cancel_button.clicked.connect(self.close)
+            footer.addWidget(cancel_button)
+            save_button = QtWidgets.QPushButton(self._text("Salvar", "Save"))
+            save_button.setDefault(True)
+            save_button.clicked.connect(self._save)
+            footer.addWidget(save_button)
+            root.addLayout(footer)
+
+            self.setStyleSheet("""
+                QDialog, QWidget { background: #17171b; color: #f1f1f4; }
+                QLineEdit, QComboBox { background: #24242b; border: 1px solid #3b3b45; border-radius: 6px; padding: 7px; }
+                QLineEdit:focus, QComboBox:focus { border-color: #5b6bf8; }
+                QPushButton { background: #2c2c34; border: 1px solid #44444f; border-radius: 6px; padding: 7px 12px; }
+                QPushButton:hover { background: #393943; }
+                QCheckBox { spacing: 5px; }
+                QScrollArea { background: transparent; }
+            """)
+
+        def _load(self):
+            entries = load_custom_hotkey_entries()
+            for entry in entries:
+                self._add_row(entry)
+            if not entries:
+                self._add_row({})
+
+        def _add_row(self, entry: dict):
+            row_widget = QtWidgets.QWidget()
+            layout = QtWidgets.QHBoxLayout(row_widget)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(8)
+            name = QtWidgets.QLineEdit(str(entry.get("name", "")))
+            name.setPlaceholderText(self._text("Ex.: Nest rápido", "E.g. Quick nest"))
+            shortcut = QtWidgets.QLineEdit(str(entry.get("shortcut", "")))
+            shortcut.setPlaceholderText("Ctrl+Alt+B")
+            action_combo = QtWidgets.QComboBox()
+            for action_type, pt, en in self.ACTIONS:
+                action_combo.addItem(self._text(pt, en), action_type)
+            action_data = entry.get("action") if isinstance(entry.get("action"), dict) else {}
+            action_type = str(action_data.get("type", "apply_search"))
+            selected = action_combo.findData(action_type)
+            action_combo.setCurrentIndex(max(0, selected))
+            target_text = QtWidgets.QLineEdit()
+            target_combo = QtWidgets.QComboBox()
+            for label in load_premiere_label_preferences():
+                target_combo.addItem(str(label["name"]), int(label["labelIndex"]))
+            enabled = QtWidgets.QCheckBox(self._text("Ativo", "On"))
+            enabled.setChecked(entry.get("enabled", True) is not False)
+            remove = QtWidgets.QPushButton("×")
+            remove.setFixedWidth(34)
+            layout.addWidget(name, 2)
+            layout.addWidget(shortcut, 2)
+            layout.addWidget(action_combo, 3)
+            target_container = QtWidgets.QStackedWidget()
+            target_container.addWidget(target_text)
+            target_container.addWidget(target_combo)
+            layout.addWidget(target_container, 3)
+            layout.addWidget(enabled)
+            layout.addWidget(remove)
+            row = {"widget": row_widget, "name": name, "shortcut": shortcut, "action": action_combo,
+                   "target": target_text, "label": target_combo, "stack": target_container, "enabled": enabled}
+            self.rows.append(row)
+            self.rows_layout.insertWidget(self.rows_layout.count() - 1, row_widget)
+
+            def update_target():
+                kind = action_combo.currentData()
+                if kind == "label":
+                    target_container.setCurrentWidget(target_combo)
+                else:
+                    target_container.setCurrentWidget(target_text)
+                no_target = kind == "select_label_group"
+                target_text.setEnabled(not no_target)
+                if kind in ("apply_search", "open_search"):
+                    target_text.setPlaceholderText(self._text("Nome ou busca", "Name or search"))
+                elif kind == "nest":
+                    target_text.setPlaceholderText(self._text("Nome da sequência (opcional)", "Sequence name (optional)"))
+                else:
+                    target_text.setPlaceholderText("")
+            action_combo.currentIndexChanged.connect(update_target)
+            remove.clicked.connect(lambda: self._remove_row(row))
+            if action_type == "label":
+                target_combo.setCurrentIndex(max(0, target_combo.findData(int(action_data.get("labelIndex", 0)))))
+            elif action_type in ("apply_search", "open_search"):
+                target_text.setText(str(action_data.get("query", "")))
+            elif action_type == "nest":
+                target_text.setText(str(action_data.get("name", "")))
+            update_target()
+
+        def _remove_row(self, row: dict):
+            if row in self.rows:
+                self.rows.remove(row)
+            row["widget"].deleteLater()
+
+        def _save(self):
+            entries = []
+            used = {
+                parse_hotkey_shortcut("Ctrl+Space"): self._text("atalho principal", "main shortcut"),
+                parse_hotkey_shortcut("Ctrl+Q"): self._text("atalho de depuração", "debug shortcut"),
+            }
+            errors = []
+            for number, row in enumerate(self.rows, 1):
+                shortcut_text = row["shortcut"].text().strip()
+                raw_name = row["name"].text().strip()
+                if not shortcut_text and not raw_name and not row["target"].text().strip():
+                    continue
+                name = raw_name or self._text(f"Atalho {number}", f"Shortcut {number}")
+                parsed = parse_hotkey_shortcut(shortcut_text)
+                if parsed is None:
+                    errors.append(self._text(f"Linha {number}: atalho inválido.", f"Row {number}: invalid shortcut."))
+                    continue
+                key = parsed
+                if key in used:
+                    previous = used[key]
+                    if isinstance(previous, int):
+                        errors.append(self._text(f"Linhas {previous} e {number}: atalho duplicado.", f"Rows {previous} and {number}: duplicate shortcut."))
+                    else:
+                        errors.append(self._text(f"Linha {number}: combinação reservada pelo {previous}.", f"Row {number}: combination reserved by the {previous}."))
+                    continue
+                used[key] = number
+                action_type = str(row["action"].currentData())
+                action = {"type": action_type}
+                if action_type == "label":
+                    action["labelIndex"] = int(row["label"].currentData())
+                elif action_type in ("apply_search", "open_search"):
+                    query = row["target"].text().strip()
+                    if not query:
+                        errors.append(self._text(f"Linha {number}: informe o alvo da busca.", f"Row {number}: enter a search target."))
+                        continue
+                    action["query"] = query
+                elif action_type == "nest":
+                    nest_name = row["target"].text().strip()
+                    if nest_name:
+                        action["name"] = nest_name
+                entries.append({"name": name, "shortcut": shortcut_text, "enabled": row["enabled"].isChecked(),
+                                "requiresPremiereFocus": True, "action": action})
+            if errors:
+                QtWidgets.QMessageBox.warning(self, self._text("Verifique os atalhos", "Check shortcuts"), "\n".join(errors))
+                return
+            premiere_shortcuts = load_premiere_shortcut_conflicts()
+            premiere_collisions = []
+            for assignment in entries:
+                if not assignment.get("enabled", True):
+                    continue
+                parsed = parse_hotkey_shortcut(assignment.get("shortcut", ""))
+                command_names = premiere_shortcuts.get(parsed, ())
+                if command_names:
+                    premiere_collisions.append(
+                        f'{assignment["name"]} ({assignment["shortcut"]}) → {", ".join(command_names[:2])}'
+                    )
+            if premiere_collisions:
+                visible = premiere_collisions[:8]
+                if len(premiere_collisions) > len(visible):
+                    visible.append(self._text(
+                        f"…e mais {len(premiere_collisions) - len(visible)} conflito(s).",
+                        f"…and {len(premiere_collisions) - len(visible)} more conflict(s).",
+                    ))
+                message = self._text(
+                    "Estas combinações já estão atribuídas no perfil de teclado do Premiere:\n\n",
+                    "These combinations are already assigned in Premiere's keyboard profile:\n\n",
+                ) + "\n".join(visible) + self._text(
+                    "\n\nAs duas ações podem disputar o mesmo atalho. Deseja salvar mesmo assim?",
+                    "\n\nBoth actions may compete for the same shortcut. Save anyway?",
+                )
+                answer = QtWidgets.QMessageBox.question(
+                    self,
+                    self._text("Conflito com o Premiere", "Premiere shortcut conflict"),
+                    message,
+                    QtWidgets.QMessageBox.StandardButton.Save | QtWidgets.QMessageBox.StandardButton.Cancel,
+                    QtWidgets.QMessageBox.StandardButton.Cancel,
+                )
+                if answer != QtWidgets.QMessageBox.StandardButton.Save:
+                    return
+            save_custom_hotkey_entries(entries)
+            listener = getattr(self.palette, "hotkey_listener", None)
+            failures = listener.reload() if listener is not None else ()
+            if failures:
+                QtWidgets.QMessageBox.warning(self, "FX.palette", self._text(
+                    "Os atalhos foram salvos e recarregados, mas estas combinações não puderam ser registradas:\n",
+                    "Shortcuts were saved and reloaded, but these combinations could not be registered:\n",
+                ) + "\n".join(failures))
+            else:
+                QtWidgets.QMessageBox.information(self, "FX.palette", self._text(
+                    "Atalhos salvos e ativados.",
+                    "Shortcuts saved and activated.",
+                ))
+            self.accept()
+
+
+    class QtHotkeyCatalogEditor(QtWidgets.QDialog):
+        """Premiere-style searchable catalog of every shortcut-capable action."""
+
+        def __init__(self, palette):
+            super().__init__(palette.window)
+            self.palette = palette
+            self.catalog: list[dict] = []
+            self.excluded_keys: set[str] = set()
+            self.assignments: dict[str, dict] = {}
+            self.item_by_key: dict[str, QtWidgets.QTreeWidgetItem] = {}
+            self._selected_key = None
+            self.setWindowTitle("Atalhos do FX.palette" if CURRENT_LANGUAGE == "pt" else "FX.palette shortcuts")
+            self.setModal(False)
+            self.resize(900, 620)
+            self.setMinimumSize(720, 460)
+            self.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
+            self._build_catalog()
+            self._load_assignments()
+            self._build_ui()
+            self._populate()
+
+        def _text(self, pt: str, en: str) -> str:
+            return pt if CURRENT_LANGUAGE == "pt" else en
+
+        @staticmethod
+        def _action_key(action: dict) -> str:
+            return json.dumps(action, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+        def _append_action(self, name: str, category: str, action: dict, description: str = ""):
+            key = self._action_key(action)
+            if any(item["key"] == key for item in self.catalog):
+                return
+            self.catalog.append({"key": key, "name": name, "category": category, "action": action, "description": description})
+
+        def _build_catalog(self):
+            system_category = "FX.palette"
+            self._append_action(self._text("Abrir FX.palette", "Open FX.palette"), system_category, {"type": "open_search", "query": ""})
+            self._append_action(self._text("Criar sequência aninhada", "Create nested sequence"), system_category, {"type": "nest"})
+            self._append_action(tr("label_select_group"), self._text("Labels", "Labels"), {"type": "select_label_group"})
+            for label in load_premiere_label_preferences():
+                self._append_action(str(label["name"]), self._text("Labels", "Labels"),
+                                    {"type": "label", "labelIndex": int(label["labelIndex"])})
+
+            type_categories = {
+                "video": self._text("Efeitos de vídeo", "Video effects"),
+                "audio": self._text("Efeitos de áudio", "Audio effects"),
+                "transition_video": self._text("Transições", "Transitions"),
+                "transition_audio": self._text("Transições", "Transitions"),
+                "preset": self._text("Presets", "Presets"),
+                "favorite_item": self._text("Favoritos", "Favorites"),
+                "generic_item": system_category,
+            }
+            for item in self.palette.loader.snapshot.all_items:
+                item_type = str(item.get("type", ""))
+                if item_type == "project_item" and item.get("name"):
+                    self.excluded_keys.add(self._action_key({"type": "apply_search", "query": str(item["name"])}))
+                    continue
+                if item_type not in type_categories or not item.get("name"):
+                    continue
+                name = str(item["name"])
+                self._append_action(name, type_categories[item_type], {"type": "apply_search", "query": name}, str(item.get("category", "")))
+            self.catalog.sort(key=lambda item: (normalize_search_text(item["category"]), normalize_search_text(item["name"])))
+
+        def _load_assignments(self):
+            for entry in load_custom_hotkey_entries():
+                action = entry.get("action")
+                if not isinstance(action, dict):
+                    continue
+                key = self._action_key(action)
+                if key in self.excluded_keys and not any(item["key"] == key for item in self.catalog):
+                    continue
+                self.assignments[key] = {
+                    "name": str(entry.get("name") or ""),
+                    "shortcut": str(entry.get("shortcut") or ""),
+                    "enabled": entry.get("enabled", True) is not False,
+                    "requiresPremiereFocus": bool(entry.get("requiresPremiereFocus", True)),
+                    "action": dict(action),
+                }
+                if not any(item["key"] == key for item in self.catalog):
+                    self.catalog.append({"key": key, "name": str(entry.get("name") or key),
+                                         "category": self._text("Personalizados", "Custom"), "action": dict(action), "description": ""})
+
+        def _build_ui(self):
+            root = QtWidgets.QVBoxLayout(self)
+            root.setContentsMargins(18, 18, 18, 16)
+            root.setSpacing(12)
+            title = QtWidgets.QLabel(self._text("Atalhos de teclado", "Keyboard shortcuts"))
+            title.setStyleSheet("font-size: 20px; font-weight: 700;")
+            root.addWidget(title)
+            subtitle = QtWidgets.QLabel(self._text(
+                "Pesquise uma ação, selecione-a e pressione a combinação desejada. F13–F24 são ideais para Stream Deck.",
+                "Find an action, select it, and press the desired combination. F13–F24 are ideal for Stream Deck.",
+            ))
+            subtitle.setStyleSheet("color: #a8a8b3;")
+            root.addWidget(subtitle)
+
+            filters = QtWidgets.QHBoxLayout()
+            self.search = QtWidgets.QLineEdit()
+            self.search.setPlaceholderText(self._text("Pesquisar comandos…", "Search commands…"))
+            self.search.setClearButtonEnabled(True)
+            self.filter_combo = QtWidgets.QComboBox()
+            self.filter_combo.addItem(self._text("Todas as categorias", "All categories"), "")
+            for category in sorted({item["category"] for item in self.catalog}, key=normalize_search_text):
+                self.filter_combo.addItem(category, category)
+            self.filter_combo.addItem(self._text("Somente atribuídos", "Assigned only"), "__assigned__")
+            filters.addWidget(self.search, 1)
+            filters.addWidget(self.filter_combo)
+            root.addLayout(filters)
+
+            self.tree = QtWidgets.QTreeWidget()
+            self.tree.setColumnCount(3)
+            self.tree.setHeaderLabels((self._text("Comando", "Command"), self._text("Categoria", "Category"), self._text("Atalho", "Shortcut")))
+            self.tree.setRootIsDecorated(False)
+            self.tree.setAlternatingRowColors(True)
+            self.tree.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+            self.tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            self.tree.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            self.tree.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            root.addWidget(self.tree, 1)
+
+            assignment = QtWidgets.QFrame()
+            assignment.setObjectName("assignmentPanel")
+            assignment_layout = QtWidgets.QVBoxLayout(assignment)
+            assignment_layout.setContentsMargins(12, 10, 12, 10)
+            assignment_layout.setSpacing(8)
+            self.selected_label = QtWidgets.QLabel(self._text("Selecione um comando", "Select a command"))
+            self.selected_label.setObjectName("selectedCommand")
+            self.selected_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+            assignment_layout.addWidget(self.selected_label)
+            controls_layout = QtWidgets.QHBoxLayout()
+            controls_layout.setContentsMargins(0, 0, 0, 0)
+            controls_layout.setSpacing(10)
+            shortcut_caption = QtWidgets.QLabel(self._text("Atalho", "Shortcut"))
+            shortcut_caption.setObjectName("shortcutCaption")
+            self.sequence_edit = QtWidgets.QKeySequenceEdit()
+            self.sequence_edit.setClearButtonEnabled(True)
+            self.sequence_edit.setEnabled(False)
+            self.sequence_edit.setMinimumWidth(230)
+            self.enabled_check = QtWidgets.QCheckBox(self._text("Ativo", "Enabled"))
+            self.enabled_check.setEnabled(False)
+            clear_button = QtWidgets.QPushButton(self._text("Remover atalho", "Clear shortcut"))
+            clear_button.clicked.connect(self._clear_selected)
+            controls_layout.addWidget(shortcut_caption)
+            controls_layout.addWidget(self.sequence_edit, 1)
+            controls_layout.addWidget(self.enabled_check)
+            controls_layout.addStretch(1)
+            controls_layout.addWidget(clear_button)
+            assignment_layout.addLayout(controls_layout)
+            root.addWidget(assignment)
+
+            footer = QtWidgets.QHBoxLayout()
+            count = QtWidgets.QLabel(self._text(f"{len(self.catalog)} comandos disponíveis", f"{len(self.catalog)} commands available"))
+            count.setStyleSheet("color: #898994;")
+            footer.addWidget(count)
+            footer.addStretch(1)
+            cancel = QtWidgets.QPushButton(self._text("Cancelar", "Cancel"))
+            cancel.clicked.connect(self.close)
+            save = QtWidgets.QPushButton(self._text("Salvar", "Save"))
+            save.setDefault(True)
+            save.clicked.connect(self._save)
+            footer.addWidget(cancel)
+            footer.addWidget(save)
+            root.addLayout(footer)
+
+            self.search.textChanged.connect(self._apply_filter)
+            self.filter_combo.currentIndexChanged.connect(self._apply_filter)
+            self.tree.currentItemChanged.connect(self._select_item)
+            self.sequence_edit.keySequenceChanged.connect(self._sequence_changed)
+            self.enabled_check.toggled.connect(self._enabled_changed)
+            self.setStyleSheet("""
+                QDialog, QWidget { background: #17171b; color: #f1f1f4; }
+                QLineEdit, QComboBox, QKeySequenceEdit { background: #24242b; border: 1px solid #3b3b45; border-radius: 6px; padding: 7px; }
+                QLineEdit:focus, QComboBox:focus, QKeySequenceEdit:focus { border-color: #5b6bf8; }
+                QTreeWidget { background: #1d1d22; alternate-background-color: #212127; border: 1px solid #33333c; border-radius: 7px; }
+                QTreeWidget::item { padding: 7px 5px; }
+                QTreeWidget::item:selected { background: #3541a5; }
+                QHeaderView::section { background: #292930; color: #c8c8d0; padding: 7px; border: 0; border-right: 1px solid #3b3b45; }
+                QFrame#assignmentPanel { background: #202026; border: 1px solid #373740; border-radius: 7px; }
+                QFrame#assignmentPanel QLabel, QFrame#assignmentPanel QCheckBox { background: transparent; border: 0; }
+                QLabel#selectedCommand { color: #f1f1f4; font-weight: 650; font-size: 13px; }
+                QLabel#shortcutCaption { color: #a8a8b3; }
+                QPushButton { background: #2c2c34; border: 1px solid #44444f; border-radius: 6px; padding: 7px 12px; }
+                QPushButton:hover { background: #393943; }
+            """)
+
+        def _populate(self):
+            self.tree.clear()
+            self.item_by_key.clear()
+            for catalog_item in self.catalog:
+                shortcut = self.assignments.get(catalog_item["key"], {}).get("shortcut", "")
+                tree_item = QtWidgets.QTreeWidgetItem((catalog_item["name"], catalog_item["category"], shortcut))
+                tree_item.setData(0, QtCore.Qt.ItemDataRole.UserRole, catalog_item["key"])
+                if shortcut:
+                    tree_item.setForeground(2, QtGui.QColor("#78dc9b"))
+                self.tree.addTopLevelItem(tree_item)
+                self.item_by_key[catalog_item["key"]] = tree_item
+            self._apply_filter()
+
+        def _apply_filter(self):
+            query = normalize_search_text(self.search.text())
+            category = self.filter_combo.currentData()
+            for item in self.catalog:
+                haystack = normalize_search_text(f'{item["name"]} {item["category"]} {item["description"]}')
+                matches_query = not query or all(token in haystack for token in query.split())
+                matches_category = not category or (category == "__assigned__" and item["key"] in self.assignments) or item["category"] == category
+                self.item_by_key[item["key"]].setHidden(not (matches_query and matches_category))
+
+        def _select_item(self, current, _previous):
+            self._selected_key = current.data(0, QtCore.Qt.ItemDataRole.UserRole) if current else None
+            self.sequence_edit.blockSignals(True)
+            self.enabled_check.blockSignals(True)
+            if self._selected_key:
+                catalog_item = next(item for item in self.catalog if item["key"] == self._selected_key)
+                assignment = self.assignments.get(self._selected_key, {})
+                self.selected_label.setText(catalog_item["name"])
+                self.selected_label.setToolTip(catalog_item["name"])
+                self.sequence_edit.setKeySequence(QtGui.QKeySequence(str(assignment.get("shortcut", ""))))
+                self.enabled_check.setChecked(assignment.get("enabled", True))
+                self.sequence_edit.setEnabled(True)
+                self.enabled_check.setEnabled(True)
+            else:
+                self.selected_label.setText(self._text("Selecione um comando", "Select a command"))
+                self.selected_label.setToolTip("")
+                self.sequence_edit.clear()
+                self.sequence_edit.setEnabled(False)
+                self.enabled_check.setEnabled(False)
+            self.sequence_edit.blockSignals(False)
+            self.enabled_check.blockSignals(False)
+
+        def _sequence_changed(self, sequence):
+            if not self._selected_key:
+                return
+            shortcut = sequence.toString(QtGui.QKeySequence.SequenceFormat.PortableText)
+            catalog_item = next(item for item in self.catalog if item["key"] == self._selected_key)
+            if shortcut:
+                self.assignments[self._selected_key] = {
+                    "name": catalog_item["name"], "shortcut": shortcut, "enabled": self.enabled_check.isChecked(),
+                    "requiresPremiereFocus": True, "action": dict(catalog_item["action"]),
+                }
+            else:
+                self.assignments.pop(self._selected_key, None)
+            tree_item = self.item_by_key[self._selected_key]
+            tree_item.setText(2, shortcut)
+            tree_item.setForeground(2, QtGui.QColor("#78dc9b") if shortcut else QtGui.QColor("#f1f1f4"))
+
+        def _enabled_changed(self, checked: bool):
+            if self._selected_key in self.assignments:
+                self.assignments[self._selected_key]["enabled"] = checked
+
+        def _clear_selected(self):
+            if self._selected_key:
+                self.sequence_edit.clear()
+
+        def _save(self):
+            entries = []
+            used = {
+                parse_hotkey_shortcut("Ctrl+Space"): self._text("atalho principal", "main shortcut"),
+                parse_hotkey_shortcut("Ctrl+Q"): self._text("atalho de depuração", "debug shortcut"),
+            }
+            errors = []
+            for assignment in self.assignments.values():
+                shortcut = assignment.get("shortcut", "")
+                parsed = parse_hotkey_shortcut(shortcut)
+                if parsed is None:
+                    errors.append(self._text(f'{assignment["name"]}: combinação inválida.', f'{assignment["name"]}: invalid combination.'))
+                    continue
+                if parsed in used:
+                    errors.append(self._text(f'{assignment["name"]}: combinação já usada por {used[parsed]}.', f'{assignment["name"]}: combination already used by {used[parsed]}.'))
+                    continue
+                used[parsed] = assignment["name"]
+                entries.append(dict(assignment))
+            if errors:
+                QtWidgets.QMessageBox.warning(self, self._text("Verifique os atalhos", "Check shortcuts"), "\n".join(errors))
+                return
+            premiere_shortcuts = load_premiere_shortcut_conflicts()
+            premiere_collisions = []
+            for assignment in entries:
+                if not assignment.get("enabled", True):
+                    continue
+                command_names = premiere_shortcuts.get(parse_hotkey_shortcut(assignment.get("shortcut", "")), ())
+                if command_names:
+                    premiere_collisions.append(
+                        f'{assignment["name"]} ({assignment["shortcut"]}) → {", ".join(command_names[:2])}'
+                    )
+            if premiere_collisions:
+                visible = premiere_collisions[:8]
+                if len(premiere_collisions) > len(visible):
+                    visible.append(self._text(
+                        f"…e mais {len(premiere_collisions) - len(visible)} conflito(s).",
+                        f"…and {len(premiere_collisions) - len(visible)} more conflict(s).",
+                    ))
+                message = self._text(
+                    "Estas combinações já estão atribuídas no perfil de teclado do Premiere:\n\n",
+                    "These combinations are already assigned in Premiere's keyboard profile:\n\n",
+                ) + "\n".join(visible) + self._text(
+                    "\n\nAs duas ações podem disputar o mesmo atalho. Deseja salvar mesmo assim?",
+                    "\n\nBoth actions may compete for the same shortcut. Save anyway?",
+                )
+                answer = QtWidgets.QMessageBox.question(
+                    self,
+                    self._text("Conflito com o Premiere", "Premiere shortcut conflict"),
+                    message,
+                    QtWidgets.QMessageBox.StandardButton.Save | QtWidgets.QMessageBox.StandardButton.Cancel,
+                    QtWidgets.QMessageBox.StandardButton.Cancel,
+                )
+                if answer != QtWidgets.QMessageBox.StandardButton.Save:
+                    return
+            save_custom_hotkey_entries(entries)
+            listener = getattr(self.palette, "hotkey_listener", None)
+            failures = listener.reload() if listener is not None else ()
+            if failures:
+                QtWidgets.QMessageBox.warning(self, "FX.palette", self._text(
+                    "Os atalhos foram salvos e recarregados, mas estas combinações não puderam ser registradas:\n",
+                    "Shortcuts were saved and reloaded, but these combinations could not be registered:\n",
+                ) + "\n".join(failures))
+            else:
+                QtWidgets.QMessageBox.information(self, "FX.palette", self._text(
+                    "Atalhos salvos e ativados.",
+                    "Shortcuts saved and activated.",
+                ))
+            self.accept()
+
+
     class QtPaletteWindow(QtWidgets.QWidget):
         def __init__(self, palette):
             super().__init__(None)
@@ -5466,10 +6265,11 @@ if HAS_QT:
             return True
 
         def _execute_label_action(self, effect: dict) -> bool:
-            if effect.get("type") != "label_color":
+            effect_type = effect.get("type")
+            if effect_type not in {"label_color", "label_group_action"}:
                 return False
-            label_index = int(effect.get("labelIndex", 0))
-            command_name = f"cmd.edit.label.{label_index}"
+            label_index = int(effect.get("labelIndex", 0)) if effect_type == "label_color" else None
+            command_name = f"cmd.edit.label.{label_index}" if label_index is not None else "cmd.edit.labelgroup"
             shortcut, shortcut_file = find_premiere_command_shortcut(command_name)
             if shortcut is None:
                 self.status_label.setText(tr("status_label_shortcut_unavailable"))
@@ -5761,6 +6561,17 @@ if HAS_QT:
 
         def attach_tray_controller(self, tray_controller):
             self.tray_controller = tray_controller
+
+        def show_hotkey_editor(self):
+            editor = getattr(self, "_hotkey_editor", None)
+            if editor is None or not editor.isVisible():
+                editor = QtHotkeyCatalogEditor(self)
+                editor.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
+                editor.destroyed.connect(lambda: setattr(self, "_hotkey_editor", None))
+                self._hotkey_editor = editor
+            editor.show()
+            editor.raise_()
+            editor.activateWindow()
 
         def show_message(self, title: str, text: str, *, error: bool = False):
             box = QtWidgets.QMessageBox(self.window)
@@ -6107,6 +6918,27 @@ class SystemTrayController:
     def _show_debug(self, icon=None, item=None):
         self._run_on_tk(self.debug.show)
 
+    def _edit_hotkeys(self, icon=None, item=None):
+        def open_settings():
+            editor = getattr(self.palette, "show_hotkey_editor", None)
+            if callable(editor):
+                editor()
+                return
+            data = _load_settings_data()
+            if not isinstance(data.get("hotkeys"), list):
+                data["hotkeys"] = []
+                _save_settings_data(data)
+            try:
+                if IS_WINDOWS:
+                    os.startfile(str(SETTINGS_FILE))
+                else:
+                    subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(SETTINGS_FILE)])
+                if self.icon is not None:
+                    self.icon.notify(tr("tray_hotkeys_restart"), "FX.palette")
+            except Exception as exc:
+                beta_report.log_exception("Failed to open shortcut settings", exc)
+        self._run_on_tk(open_settings)
+
     def _set_language(self, lang: str):
         if lang == CURRENT_LANGUAGE:
             return
@@ -6185,6 +7017,7 @@ class SystemTrayController:
                 pystray.MenuItem(tr("tray_open_palette"), self._show_palette, default=True),
                 pystray.MenuItem(tr("tray_toggle_palette"), self._toggle_palette),
                 pystray.MenuItem(tr("tray_debug_window"), self._show_debug),
+                pystray.MenuItem(tr("tray_edit_hotkeys"), self._edit_hotkeys),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(
                     tr("tray_language"),
@@ -6242,6 +7075,8 @@ class HotkeyListener:
         self._fallback_hotkeys = None
         self._stopping = False
         self._native_backend_unavailable = False
+        self._reload_lock = threading.Lock()
+        self._registration_failures: list[str] = []
 
     def _build_specs(self) -> list[HotkeySpec]:
         specs = [
@@ -6262,6 +7097,7 @@ class HotkeyListener:
                 callback_name="quit",
             ),
         ]
+        specs.extend(load_custom_hotkey_specs())
         if ENABLE_DEBUG_HOTKEY:
             specs.insert(
                 1,
@@ -6292,6 +7128,12 @@ class HotkeyListener:
         elif spec.callback_name == "quit":
             print("[App] Encerrando via Ctrl+Q...")
             self.palette.request_exit()
+        elif spec.callback_name == "custom_action" and spec.action:
+            try:
+                executed = execute_configured_hotkey_action(self.palette, spec.action)
+                beta_report.write_event("custom_hotkey_action", {"name": spec.name, "executed": executed})
+            except Exception as exc:
+                beta_report.log_exception("Custom hotkey action failed", exc)
 
     def _schedule_dispatch(self, spec: HotkeySpec, *, native_focus_checked: bool = False):
         try:
@@ -6328,6 +7170,7 @@ class HotkeyListener:
 
         error_code = ctypes.get_last_error()
         error_text = self._hotkey_error_text(error_code)
+        self._registration_failures.append(spec.name)
         beta_report.write_event("hotkey_register_failed", {"name": spec.name, "error": error_text})
         if spec.name == "toggle_palette":
             print(f"[Hotkey] Ctrl+Espaco nao registrado: {error_text}")
@@ -6406,6 +7249,9 @@ class HotkeyListener:
         }
         if ENABLE_DEBUG_HOTKEY and 2 in self._specs_by_id:
             bindings["<ctrl>+d"] = lambda: self._schedule_dispatch(self._specs_by_id[2])
+        for spec in self._specs:
+            if spec.callback_name == "custom_action":
+                bindings[hotkey_spec_to_pynput(spec)] = lambda spec=spec: self._schedule_dispatch(spec)
         return bindings
 
     def _start_fallback_backend(self):
@@ -6421,10 +7267,27 @@ class HotkeyListener:
             beta_report.log_exception("pynput fallback hotkey backend failed", exc)
 
     def start(self):
+        self._stopping = False
+        self._registration_failures.clear()
         if IS_WINDOWS:
             self._start_native_backend()
             return
         self._start_fallback_backend()
+
+    def reload(self) -> tuple[str, ...]:
+        """Replace registered shortcuts from settings without restarting the app."""
+        with self._reload_lock:
+            self.stop()
+            self._specs = self._build_specs()
+            self._specs_by_id = {spec.id: spec for spec in self._specs}
+            self._native_backend_unavailable = False
+            self.start()
+            failures = tuple(self._registration_failures)
+            beta_report.write_event("hotkeys_reloaded", {
+                "count": len(self._specs),
+                "failures": list(failures),
+            })
+            return failures
 
     def stop(self):
         self._stopping = True
@@ -6488,6 +7351,7 @@ def main():
     debug   = create_debug_window(palette)
     tray    = SystemTrayController(palette, debug)
     hotkey  = HotkeyListener(palette, debug)
+    palette.hotkey_listener = hotkey
     hotkey.start()
     tray.start()
 
@@ -6508,7 +7372,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-

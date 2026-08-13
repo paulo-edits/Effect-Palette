@@ -35,6 +35,7 @@ Paleta flutuante para Adobe Premiere Pro, controlada por um app Python, com back
 - [packaging/build_release.ps1](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/packaging/build_release.ps1) empacota o app com PyInstaller e gera o setup com Inno Setup.
 - O instalador final copia a extensao para `%APPDATA%/Adobe/CEP/extensions/EffectPalette`, cria atalhos e usa `FX.palette.exe` sem terminal aberto.
 - O instalador tambem habilita `PlayerDebugMode` para CEP no usuario atual, evitando configuracao manual no Regedit durante a beta.
+- O instalador configura de forma nao destrutiva os comandos auxiliares de Nest/Labels no perfil de teclado do Premiere, cria backup do `.kys`, preserva configuracoes em upgrades e oferece inicializacao com o Windows para atalhos globais/Stream Deck.
 - O antigo [installer/install_beta.ps1](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/installer/install_beta.ps1) fica apenas como fallback tecnico interno.
 - Mais detalhes em [packaging/README_BUILD.md](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/packaging/README_BUILD.md).
 
@@ -88,3 +89,27 @@ Paleta flutuante para Adobe Premiere Pro, controlada por um app Python, com back
   - `Lite`: `Python + CEP` para versoes antigas
 
 Para mais contexto tecnico e estado atual do projeto, veja [RELATORIO_EFFECT_PALETTE.md](/C:/Users/Paulo/AppData/Roaming/Adobe/CEP/extensions/EffectPalette/RELATORIO_EFFECT_PALETTE.md).
+
+## Custom keyboard shortcuts and Stream Deck
+
+Open the FX.palette system-tray menu and choose **Edit custom shortcuts**. The visual editor presents a searchable, filterable catalog of stable shortcut-capable commands: FX.palette actions, Nest, the current Premiere labels, label-group selection, effects, transitions, presets, and favorites. Volatile project items are intentionally excluded. Select a command and press a key combination to assign it; the **Assigned only** filter makes reviewing existing mappings quick. The editor validates invalid, duplicate, and reserved combinations before saving.
+
+Shortcut changes are registered immediately after saving, without restarting FX.palette. Every shortcut is only executed while Premiere is focused by default, and a Stream Deck button can trigger the same action by sending its key combination.
+
+Letters, numbers, Space, F1-F24, and the standard punctuation keys are supported. F13-F24 are recommended for Stream Deck mappings because they are valid Windows virtual keys but are rarely occupied by ordinary application shortcuts. When saving, the editor also reads the newest Premiere `.kys` profile and asks for confirmation if an enabled FX.palette shortcut is already assigned to a Premiere command.
+
+The editor stores the configuration in `settings.json`; the JSON below is only an internal-format reference for development and migration.
+
+```json
+{
+  "hotkeys": [
+    {"name": "Gaussian Blur", "shortcut": "ctrl+alt+b", "action": {"type": "apply_search", "query": "Gaussian Blur"}},
+    {"name": "Automatic Nest", "shortcut": "ctrl+alt+n", "action": {"type": "nest"}},
+    {"name": "First label", "shortcut": "ctrl+alt+1", "action": {"type": "label", "labelIndex": 0}},
+    {"name": "Select current label group", "shortcut": "ctrl+alt+g", "action": {"type": "select_label_group"}},
+    {"name": "Open labels", "shortcut": "ctrl+shift+l", "action": {"type": "open_search", "query": "L"}}
+  ]
+}
+```
+
+Supported keys are letters, digits, `Space`, standard punctuation, and `F1` through `F24`, optionally combined with `Ctrl`, `Alt`, and/or `Shift`. `apply_search` executes the first palette search result, so use a sufficiently specific effect or preset name.

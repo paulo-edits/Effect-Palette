@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.1.0-beta",
+    [string]$Version = "0.3.0-beta",
     [string]$Python = "python",
     [switch]$InstallBuildDeps,
     [switch]$SkipInstaller
@@ -126,6 +126,7 @@ Copy-FileToStage "LICENSE.md"
 Copy-DirToStage "CSXS"
 Copy-DirToStage "lib"
 Copy-DirToStage "scripts"
+Copy-DirToStage "packaging\runtime"
 
 Write-Step "Minifying shipped bridge.js and host.jsx"
 # CEP loads these as plain text (no compile step like the Python side gets from
@@ -140,8 +141,15 @@ Write-Step "Minifying shipped bridge.js and host.jsx"
 function Invoke-Minify($StagedRelativePath, $Ecma) {
     $target = Join-Path $StageDir $StagedRelativePath
     $tempOut = "$target.min"
-    Invoke-Checked "npx" @("--yes", "terser@5.49.0", $target, "--compress", "--mangle", "--ecma", $Ecma, "--comments", "false", "--output", $tempOut)
-    Move-Item -LiteralPath $tempOut -Destination $target -Force
+    & "npx" @("--yes", "terser@5.49.0", $target, "--compress", "--mangle", "--ecma", $Ecma, "--comments", "false", "--output", $tempOut)
+    if ($LASTEXITCODE -eq 0 -and (Test-Path $tempOut)) {
+        Move-Item -LiteralPath $tempOut -Destination $target -Force
+        return
+    }
+    if (Test-Path $tempOut) {
+        Remove-Item -LiteralPath $tempOut -Force
+    }
+    Write-Warning "Terser unavailable; shipping $StagedRelativePath without minification. This does not affect runtime behavior."
 }
 Invoke-Minify "bridge.js" "2020"
 Invoke-Minify "scripts\host.jsx" "5"

@@ -9,8 +9,18 @@ ROOT = Path(SPECPATH).parents[1]
 ENTRYPOINT = ROOT / "EffectPalette.pyw"
 
 hiddenimports = []
-for package in ("pynput", "pystray", "PIL", "pygetwindow", "watchdog", "PySide6"):
+# These packages select platform backends dynamically, so PyInstaller cannot
+# discover them from static imports alone.
+for package in ("pynput", "pystray", "watchdog"):
     hiddenimports += collect_submodules(package)
+hiddenimports += [
+    "PIL.Image",
+    "PIL.ImageDraw",
+    "PIL.ImageTk",
+    "PySide6.QtCore",
+    "PySide6.QtGui",
+    "PySide6.QtWidgets",
+]
 
 
 a = Analysis(

@@ -3,7 +3,7 @@
 #define MyAppExeName "FX.palette.exe"
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.0-beta"
+#define MyAppVersion "0.3.0-beta"
 #endif
 
 #ifndef SourceDir
@@ -19,6 +19,9 @@ DefaultDirName={userappdata}\Adobe\CEP\extensions\EffectPalette
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+AppMutex=Local\FX.palette.Application
+CloseApplications=yes
+RestartApplications=no
 OutputDir=..\..\release
 OutputBaseFilename=FX.palette_Setup_{#MyAppVersion}
 Compression=lzma2
@@ -31,7 +34,7 @@ Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortugue
 
 [Tasks]
 Name: "desktopicon"; Description: "Criar atalho na Area de Trabalho"; GroupDescription: "Atalhos:"; Flags: checkedonce
-Name: "startupicon"; Description: "Iniciar FX.palette junto com o Windows"; GroupDescription: "Inicializacao:"; Flags: unchecked
+Name: "startupicon"; Description: "Iniciar FX.palette junto com o Windows (recomendado para atalhos globais e Stream Deck)"; GroupDescription: "Inicializacao:"; Flags: checkedonce
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -44,6 +47,12 @@ Root: HKCU; Subkey: "Software\Adobe\CSXS.11"; ValueType: string; ValueName: "Pla
 Root: HKCU; Subkey: "Software\Adobe\CSXS.12"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
 Root: HKCU; Subkey: "Software\Adobe\CSXS.13"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
 Root: HKCU; Subkey: "Software\Adobe\CSXS.14"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
+Root: HKCU; Subkey: "Software\Adobe\CSXS.15"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
+Root: HKCU; Subkey: "Software\Adobe\CSXS.16"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
+Root: HKCU; Subkey: "Software\Adobe\CSXS.17"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
+Root: HKCU; Subkey: "Software\Adobe\CSXS.18"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
+Root: HKCU; Subkey: "Software\Adobe\CSXS.19"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
+Root: HKCU; Subkey: "Software\Adobe\CSXS.20"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"
 
 [Icons]
 Name: "{autoprograms}\FX.palette"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
@@ -51,4 +60,25 @@ Name: "{autodesktop}\FX.palette"; Filename: "{app}\{#MyAppExeName}"; WorkingDir:
 Name: "{userstartup}\FX.palette"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: startupicon
 
 [Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\packaging\runtime\configure_premiere.ps1"" -InstallDir ""{app}"""; StatusMsg: "Configurando integracao com o Premiere..."; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Abrir FX.palette"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsPremiereRunning(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Exec(
+    ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -Command "if (Get-Process -Name ''Adobe Premiere Pro'' -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode
+  );
+  Result := ResultCode = 0;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if IsPremiereRunning() then
+    Result := 'Feche o Adobe Premiere Pro antes de continuar. Isso permite configurar com seguranca o perfil de atalhos e carregar a extensao na proxima abertura.';
+end;

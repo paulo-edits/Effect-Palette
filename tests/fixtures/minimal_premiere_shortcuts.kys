@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="1">
+  <context.global Version="1">
+    <item.1 Version="1">
+      <virtualkey>2147483714</virtualkey>
+      <modifier.ctrl>true</modifier.ctrl>
+      <modifier.alt>true</modifier.alt>
+      <modifier.shift>true</modifier.shift>
+      <commandname>cmd.existing.test</commandname>
+    </item.1>
+  </context.global>
+</PremiereData>

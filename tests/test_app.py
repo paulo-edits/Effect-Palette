@@ -140,6 +140,9 @@ def test_send_nest_api_command(tmp_path, monkeypatch):
 
 def test_label_command_accepts_slash_and_plain_aliases():
     assert app.parse_label_command("/label") == ""
+    assert app.parse_label_command("/l") == ""
+    assert app.parse_label_command("/L pink") == "pink"
+    assert app.parse_label_command("L") == ""
     assert app.parse_label_command("label") == ""
     assert app.parse_label_command("labels crimson") == "crimson"
     assert app.parse_label_command("etiqueta pink") == "pink"
@@ -301,3 +304,97 @@ def test_qt_root_post_runs_on_application_thread():
 
     assert calls == ["called"]
     root._destroyed = True
+
+
+def test_parse_custom_hotkey_shortcuts():
+    assert app.parse_hotkey_shortcut("Ctrl+Alt+B") == (
+        app.MOD_CONTROL | app.MOD_ALT | app.MOD_NOREPEAT,
+        ord("B"),
+    )
+    assert app.parse_hotkey_shortcut("ctrl+shift+F12") == (
+        app.MOD_CONTROL | app.MOD_SHIFT | app.MOD_NOREPEAT,
+        0x7B,
+    )
+    assert app.parse_hotkey_shortcut("F13") == (app.MOD_NOREPEAT, 0x7C)
+    assert app.parse_hotkey_shortcut("F17") == (app.MOD_NOREPEAT, 0x80)
+    assert app.parse_hotkey_shortcut("F24") == (app.MOD_NOREPEAT, 0x87)
+    assert app.parse_hotkey_shortcut("F25") is None
+    assert app.parse_hotkey_shortcut("alt+space") == (app.MOD_ALT | app.MOD_NOREPEAT, app.VK_SPACE)
+    assert app.parse_hotkey_shortcut("Ctrl+Shift+]") == (
+        app.MOD_CONTROL | app.MOD_SHIFT | app.MOD_NOREPEAT,
+        0xDD,
+    )
+    assert app.parse_hotkey_shortcut("ctrl+unknown") is None
+
+
+def test_load_premiere_shortcut_conflicts(tmp_path, monkeypatch):
+    kys_dir = tmp_path / "Documents" / "Adobe" / "Premiere Pro" / "26.0" / "Profile-Test" / "Win"
+    kys_dir.mkdir(parents=True)
+    (kys_dir / "Custom.kys").write_text("""
+        <shortcuts><item><commandname>cmd.test</commandname><virtualkey>221</virtualkey>
+        <modifier.ctrl>true</modifier.ctrl><modifier.alt>false</modifier.alt><modifier.shift>true</modifier.shift>
+        </item></shortcuts>
+    """, encoding="utf-8")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    conflicts = app.load_premiere_shortcut_conflicts()
+
+    assert conflicts[app.parse_hotkey_shortcut("Ctrl+Shift+]")] == ("cmd.test",)
+
+
+def test_load_custom_hotkeys_from_settings(tmp_path, monkeypatch):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps({
+        "hotkeys": [
+            {"name": "Nest", "shortcut": "ctrl+alt+n", "action": {"type": "nest"}},
+            {"name": "Disabled", "shortcut": "ctrl+alt+x", "enabled": False, "action": {"type": "nest"}},
+            {"name": "Broken", "shortcut": "nope", "action": {"type": "nest"}},
+        ]
+    }), encoding="utf-8")
+    monkeypatch.setattr(app, "SETTINGS_FILE", settings_file)
+
+    specs = app.load_custom_hotkey_specs()
+
+    assert len(specs) == 1
+    assert specs[0].name == "Nest"
+    assert specs[0].callback_name == "custom_action"
+    assert specs[0].action == {"type": "nest"}
+    assert app.hotkey_spec_to_pynput(specs[0]) == "<ctrl>+<alt>+n"
+
+
+def test_hotkey_listener_reload_rebuilds_specs(monkeypatch):
+    listener = app.HotkeyListener(FakePalette(), FakeDebug())
+    replacement = app.HotkeySpec(
+        id=100,
+        name="Stream Deck F17",
+        modifiers=app.MOD_NOREPEAT,
+        vk=0x80,
+        requires_premiere_focus=True,
+        callback_name="custom_action",
+        action={"type": "nest"},
+    )
+    calls = []
+    monkeypatch.setattr(listener, "stop", lambda: calls.append("stop"))
+    monkeypatch.setattr(listener, "start", lambda: calls.append("start"))
+    monkeypatch.setattr(listener, "_build_specs", lambda: [replacement])
+
+    failures = listener.reload()
+
+    assert calls == ["stop", "start"]
+    assert listener._specs == [replacement]
+    assert listener._specs_by_id == {100: replacement}
+    assert failures == ()
+
+
+def test_save_custom_hotkeys_preserves_other_settings(tmp_path, monkeypatch):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps({"language": "pt", "nest": {"mode": "auto"}}), encoding="utf-8")
+    monkeypatch.setattr(app, "SETTINGS_FILE", settings_file)
+
+    entries = [{"name": "Nest", "shortcut": "Ctrl+Alt+N", "action": {"type": "nest"}}]
+    app.save_custom_hotkey_entries(entries)
+
+    saved = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert saved["language"] == "pt"
+    assert saved["nest"] == {"mode": "auto"}
+    assert saved["hotkeys"] == entries
