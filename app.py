@@ -1426,12 +1426,21 @@ def resolve_action_query_items(loader, query: str, *, limit: int = RESULT_LIMIT,
 def build_alias_target_catalog(loader) -> list[dict[str, str]]:
     """Build stable, user-selectable alias targets from the product action catalog."""
     targets = [
-        {"name": "Nest", "category": "FX.palette", "query": "Nest"},
-        {"name": tr("label_select_group"), "category": "Labels", "query": "L"},
+        {"name": "Nest", "category": "FX.palette", "query": "Nest", "kind": "actions"},
+        {"name": tr("label_select_group"), "category": "Labels", "query": "L", "kind": "labels"},
     ]
     targets.extend({
-        "name": str(label["name"]), "category": "Labels", "query": f'L {label["name"]}',
+        "name": str(label["name"]), "category": "Labels", "query": f'L {label["name"]}', "kind": "labels",
     } for label in load_premiere_label_preferences())
+    kind_by_type = {
+        "video": "video_effects",
+        "audio": "audio_effects",
+        "transition_video": "transitions",
+        "transition_audio": "transitions",
+        "preset": "presets",
+        "favorite_item": "favorites",
+        "generic_item": "generic_items",
+    }
     for item in loader.snapshot.all_items:
         name = str(item.get("name", "")).strip()
         item_type = str(item.get("type", ""))
@@ -1441,6 +1450,7 @@ def build_alias_target_catalog(loader) -> list[dict[str, str]]:
             "name": name,
             "category": str(item.get("category") or item_type or "FX.palette"),
             "query": name,
+            "kind": kind_by_type.get(item_type, "actions"),
         })
     unique: dict[str, dict[str, str]] = {}
     for target in targets:
@@ -5855,13 +5865,33 @@ if HAS_QT:
             self.search = QtWidgets.QLineEdit()
             self.search.setPlaceholderText("Pesquisar efeitos, presets e ações…" if CURRENT_LANGUAGE == "pt" else "Search effects, presets, and actions…")
             self.search.textChanged.connect(self._populate)
-            layout.addWidget(self.search)
+            search_row = QtWidgets.QHBoxLayout()
+            search_row.addWidget(self.search, 1)
+            self.kind_filter = QtWidgets.QComboBox()
+            filter_options = (
+                ("Todos", "All", "all"),
+                ("Ações do FX.palette", "FX.palette actions", "actions"),
+                ("Labels", "Labels", "labels"),
+                ("Efeitos de vídeo", "Video effects", "video_effects"),
+                ("Efeitos de áudio", "Audio effects", "audio_effects"),
+                ("Transições", "Transitions", "transitions"),
+                ("Presets", "Presets", "presets"),
+                ("Favoritos", "Favorites", "favorites"),
+                ("Itens genéricos", "Generic items", "generic_items"),
+            )
+            for pt, en, key in filter_options:
+                self.kind_filter.addItem(pt if CURRENT_LANGUAGE == "pt" else en, key)
+            self.kind_filter.currentIndexChanged.connect(self._populate)
+            search_row.addWidget(self.kind_filter)
+            layout.addLayout(search_row)
             self.results = QtWidgets.QTreeWidget()
             self.results.setHeaderLabels(("Nome" if CURRENT_LANGUAGE == "pt" else "Name", "Categoria" if CURRENT_LANGUAGE == "pt" else "Category"))
             self.results.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
             self.results.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
             self.results.itemDoubleClicked.connect(lambda *_args: self._accept_selection())
             layout.addWidget(self.results, 1)
+            self.result_count = QtWidgets.QLabel()
+            layout.addWidget(self.result_count)
             buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
             buttons.accepted.connect(self._accept_selection)
             buttons.rejected.connect(self.reject)
@@ -5877,14 +5907,19 @@ if HAS_QT:
 
         def _populate(self):
             needle = normalize_search_text(self.search.text())
+            selected_kind = str(self.kind_filter.currentData() or "all")
             self.results.clear()
             for target in self.catalog:
+                if selected_kind != "all" and target.get("kind") != selected_kind:
+                    continue
                 haystack = normalize_search_text(f'{target["name"]} {target["category"]}')
                 if needle and needle not in haystack:
                     continue
                 item = QtWidgets.QTreeWidgetItem((target["name"], target["category"]))
                 item.setData(0, QtCore.Qt.ItemDataRole.UserRole, target["query"])
                 self.results.addTopLevelItem(item)
+            count = self.results.topLevelItemCount()
+            self.result_count.setText(f"{count} resultado(s)" if CURRENT_LANGUAGE == "pt" else f"{count} result(s)")
             if self.results.topLevelItemCount():
                 self.results.setCurrentItem(self.results.topLevelItem(0))
 

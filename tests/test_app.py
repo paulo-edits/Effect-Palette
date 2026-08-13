@@ -516,5 +516,7 @@ def test_alias_target_catalog_excludes_volatile_project_items(monkeypatch):
     catalog = app.build_alias_target_catalog(loader)
 
     assert any(item["query"] == "Gaussian Blur" for item in catalog)
+    assert next(item for item in catalog if item["query"] == "Gaussian Blur")["kind"] == "video_effects"
     assert any(item["query"] == "Nest" for item in catalog)
+    assert next(item for item in catalog if item["query"] == "Nest")["kind"] == "actions"
     assert not any(item["query"] == "Scene 01" for item in catalog)
