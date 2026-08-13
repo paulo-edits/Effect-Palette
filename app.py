@@ -1423,6 +1423,31 @@ def resolve_action_query_items(loader, query: str, *, limit: int = RESULT_LIMIT,
     return tuple(loader.search(search_query, limit=limit).items)
 
 
+def build_alias_target_catalog(loader) -> list[dict[str, str]]:
+    """Build stable, user-selectable alias targets from the product action catalog."""
+    targets = [
+        {"name": "Nest", "category": "FX.palette", "query": "Nest"},
+        {"name": tr("label_select_group"), "category": "Labels", "query": "L"},
+    ]
+    targets.extend({
+        "name": str(label["name"]), "category": "Labels", "query": f'L {label["name"]}',
+    } for label in load_premiere_label_preferences())
+    for item in loader.snapshot.all_items:
+        name = str(item.get("name", "")).strip()
+        item_type = str(item.get("type", ""))
+        if not name or item_type in {"project_item", "label_color", "label_group_action", "timeline_action"}:
+            continue
+        targets.append({
+            "name": name,
+            "category": str(item.get("category") or item_type or "FX.palette"),
+            "query": name,
+        })
+    unique: dict[str, dict[str, str]] = {}
+    for target in targets:
+        unique.setdefault(normalize_search_text(target["query"]), target)
+    return sorted(unique.values(), key=lambda item: (normalize_search_text(item["category"]), normalize_search_text(item["name"])))
+
+
 def normalize_search_text(value: str) -> str:
     ascii_value = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode("ascii")
     return re.sub(r"\s+", " ", ascii_value.lower()).strip()
@@ -5816,6 +5841,61 @@ if HAS_QT:
             self.accept()
 
 
+    class QtAliasTargetPicker(QtWidgets.QDialog):
+        def __init__(self, palette, current_query: str = "", parent=None):
+            super().__init__(parent or palette.window)
+            self.selected_query = ""
+            self.catalog = build_alias_target_catalog(palette.loader)
+            self.setWindowTitle("Selecionar alvo do alias" if CURRENT_LANGUAGE == "pt" else "Select alias target")
+            self.resize(680, 520)
+            self.setMinimumSize(520, 380)
+            self.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
+            layout = QtWidgets.QVBoxLayout(self)
+            layout.setContentsMargins(16, 16, 16, 14)
+            self.search = QtWidgets.QLineEdit()
+            self.search.setPlaceholderText("Pesquisar efeitos, presets e ações…" if CURRENT_LANGUAGE == "pt" else "Search effects, presets, and actions…")
+            self.search.textChanged.connect(self._populate)
+            layout.addWidget(self.search)
+            self.results = QtWidgets.QTreeWidget()
+            self.results.setHeaderLabels(("Nome" if CURRENT_LANGUAGE == "pt" else "Name", "Categoria" if CURRENT_LANGUAGE == "pt" else "Category"))
+            self.results.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            self.results.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            self.results.itemDoubleClicked.connect(lambda *_args: self._accept_selection())
+            layout.addWidget(self.results, 1)
+            buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(self._accept_selection)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
+            self._populate()
+            if current_query:
+                for index in range(self.results.topLevelItemCount()):
+                    item = self.results.topLevelItem(index)
+                    if normalize_search_text(item.data(0, QtCore.Qt.ItemDataRole.UserRole)) == normalize_search_text(current_query):
+                        self.results.setCurrentItem(item)
+                        self.results.scrollToItem(item)
+                        break
+
+        def _populate(self):
+            needle = normalize_search_text(self.search.text())
+            self.results.clear()
+            for target in self.catalog:
+                haystack = normalize_search_text(f'{target["name"]} {target["category"]}')
+                if needle and needle not in haystack:
+                    continue
+                item = QtWidgets.QTreeWidgetItem((target["name"], target["category"]))
+                item.setData(0, QtCore.Qt.ItemDataRole.UserRole, target["query"])
+                self.results.addTopLevelItem(item)
+            if self.results.topLevelItemCount():
+                self.results.setCurrentItem(self.results.topLevelItem(0))
+
+        def _accept_selection(self):
+            item = self.results.currentItem()
+            if item is None:
+                return
+            self.selected_query = str(item.data(0, QtCore.Qt.ItemDataRole.UserRole))
+            self.accept()
+
+
     class QtSettingsCenter(QtWidgets.QDialog):
         def __init__(self, palette):
             super().__init__(palette.window)
@@ -5888,15 +5968,19 @@ if HAS_QT:
             self.aliases_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Stretch)
             self.aliases_table.verticalHeader().setVisible(False)
             self.aliases_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+            self.aliases_table.itemDoubleClicked.connect(lambda item: self._select_alias_target(item.row()) if item.column() == 1 else None)
             for entry in load_alias_entries():
                 self._append_alias_row(entry["alias"], entry["target"])
             aliases_layout.addWidget(self.aliases_table, 1)
             alias_buttons = QtWidgets.QHBoxLayout()
             add_alias = QtWidgets.QPushButton(self._text("Adicionar alias", "Add alias"))
+            choose_target = QtWidgets.QPushButton(self._text("Selecionar alvo", "Select target"))
             remove_alias = QtWidgets.QPushButton(self._text("Remover selecionado", "Remove selected"))
             add_alias.clicked.connect(lambda: self._append_alias_row("", ""))
+            choose_target.clicked.connect(self._select_current_alias_target)
             remove_alias.clicked.connect(self._remove_selected_aliases)
             alias_buttons.addWidget(add_alias)
+            alias_buttons.addWidget(choose_target)
             alias_buttons.addWidget(remove_alias)
             alias_buttons.addStretch(1)
             aliases_layout.addLayout(alias_buttons)
@@ -5954,10 +6038,28 @@ if HAS_QT:
             row = self.aliases_table.rowCount()
             self.aliases_table.insertRow(row)
             self.aliases_table.setItem(row, 0, QtWidgets.QTableWidgetItem(alias))
-            self.aliases_table.setItem(row, 1, QtWidgets.QTableWidgetItem(target))
+            target_item = QtWidgets.QTableWidgetItem(target)
+            target_item.setFlags(target_item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
+            self.aliases_table.setItem(row, 1, target_item)
             if not alias:
                 self.aliases_table.setCurrentCell(row, 0)
                 self.aliases_table.editItem(self.aliases_table.item(row, 0))
+
+        def _select_current_alias_target(self):
+            row = self.aliases_table.currentRow()
+            if row < 0:
+                return
+            self._select_alias_target(row)
+
+        def _select_alias_target(self, row: int):
+            target_item = self.aliases_table.item(row, 1)
+            picker = QtAliasTargetPicker(self.palette, target_item.text() if target_item else "", self)
+            if picker.exec() == QtWidgets.QDialog.DialogCode.Accepted and picker.selected_query:
+                if target_item is None:
+                    target_item = QtWidgets.QTableWidgetItem()
+                    target_item.setFlags(target_item.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
+                    self.aliases_table.setItem(row, 1, target_item)
+                target_item.setText(picker.selected_query)
 
         def _remove_selected_aliases(self):
             rows = sorted({index.row() for index in self.aliases_table.selectedIndexes()}, reverse=True)

@@ -503,3 +503,18 @@ def test_alias_action_query_resolves_label_commands(monkeypatch):
     items = app.resolve_action_query_items(loader, "red", limit=1)
 
     assert items == labels
+
+
+def test_alias_target_catalog_excludes_volatile_project_items(monkeypatch):
+    monkeypatch.setattr(app, "load_premiere_label_preferences", lambda: ())
+    snapshot = type("Snapshot", (), {"all_items": (
+        {"name": "Gaussian Blur", "type": "video", "category": "Video"},
+        {"name": "Scene 01", "type": "project_item", "category": "Project"},
+    )})()
+    loader = type("Loader", (), {"snapshot": snapshot})()
+
+    catalog = app.build_alias_target_catalog(loader)
+
+    assert any(item["query"] == "Gaussian Blur" for item in catalog)
+    assert any(item["query"] == "Nest" for item in catalog)
+    assert not any(item["query"] == "Scene 01" for item in catalog)

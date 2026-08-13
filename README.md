@@ -94,7 +94,7 @@ A separacao entre produto, executor CEP e o futuro executor UXP esta documentada
 
 ## Aliases
 
-Abra **Configuracoes > Aliases** para criar nomes curtos que funcionam na busca e no catalogo de atalhos. O alvo usa a mesma consulta aceita pela paleta, incluindo comandos de Label e Nest.
+Abra **Configuracoes > Aliases** para criar nomes curtos que funcionam na busca e no catalogo de atalhos. Em vez de digitar o alvo, use **Selecionar alvo** e pesquise na lista de efeitos, presets, Labels e acoes disponiveis.
 
 Exemplos:
 
