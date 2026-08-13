@@ -93,6 +93,16 @@ def test_native_nest_dialog_without_name_only_confirms(monkeypatch):
     assert app.fill_and_confirm_native_nest_dialog("")
     assert sent == [app.PremiereCommandShortcut(vk=0x0D)]
 
+
+def test_native_nest_dialog_falls_back_to_keyboard_text(monkeypatch):
+    sent = []
+    monkeypatch.setattr(app, "send_native_shortcut", lambda shortcut: sent.append(("key", shortcut.vk)) or True)
+    monkeypatch.setattr(app, "send_native_unicode_text", lambda _text: False)
+    monkeypatch.setattr(app, "send_native_keyboard_text", lambda text: sent.append(("fallback", text)) or True)
+
+    assert app.fill_and_confirm_native_nest_dialog("My Custom Nest")
+    assert sent == [("key", 0x41), ("key", 0x41), ("fallback", "My Custom Nest"), ("key", 0x0D)]
+
 def test_send_nest_command(tmp_path, monkeypatch):
     bridge_file = tmp_path / "premiere_cmd.json"
     monkeypatch.setattr(app, "BRIDGE_FILE", bridge_file)

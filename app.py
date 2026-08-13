@@ -1053,12 +1053,44 @@ def send_native_unicode_text(text: str) -> bool:
         return False
 
 
+def send_native_keyboard_text(text: str) -> bool:
+    """Type text with the active Windows keyboard layout when Unicode input is rejected."""
+    if not text:
+        return True
+    if not IS_WINDOWS or USER32 is None:
+        return False
+    key_event_up = 0x0002
+    modifier_map = ((0x01, 0x10), (0x02, 0x11), (0x04, 0x12))
+    try:
+        for character in text:
+            key_state = int(USER32.VkKeyScanW(character))
+            if key_state == -1:
+                return False
+            vk = key_state & 0xFF
+            modifiers = (key_state >> 8) & 0xFF
+            pressed = []
+            for flag, modifier_vk in modifier_map:
+                if modifiers & flag:
+                    USER32.keybd_event(modifier_vk, 0, 0, 0)
+                    pressed.append(modifier_vk)
+            USER32.keybd_event(vk, 0, 0, 0)
+            USER32.keybd_event(vk, 0, key_event_up, 0)
+            for modifier_vk in reversed(pressed):
+                USER32.keybd_event(modifier_vk, 0, key_event_up, 0)
+        return True
+    except Exception:
+        return False
+
+
 def fill_and_confirm_native_nest_dialog(nest_name: str) -> bool:
     if nest_name:
         if not send_native_shortcut(PremiereCommandShortcut(vk=0x41, ctrl=True)):  # Ctrl+A
             return False
         if not send_native_unicode_text(nest_name):
-            return False
+            if not send_native_shortcut(PremiereCommandShortcut(vk=0x41, ctrl=True)):
+                return False
+            if not send_native_keyboard_text(nest_name):
+                return False
     return send_native_shortcut(PremiereCommandShortcut(vk=0x0D))  # Enter
 
 
