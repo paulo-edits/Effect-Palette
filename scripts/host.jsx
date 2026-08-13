@@ -694,12 +694,25 @@ function _nextNestCodeName() {
 function _uniqueNestSequenceName(baseName, targetSequence) {
   var cleanBase = String(baseName || "").replace(/^\s+|\s+$/g, "") || _nextNestCodeName();
   var used = {};
+  var targetSequenceId = "";
+  var targetProjectNodeId = "";
+  try { targetSequenceId = String(targetSequence.sequenceID || ""); } catch (eTargetSequenceId) {}
+  try { targetProjectNodeId = String(targetSequence.projectItem ? (targetSequence.projectItem.nodeId || "") : ""); } catch (eTargetNodeId) {}
   var total = 0;
   try { total = app.project.sequences.numSequences || 0; } catch (eTotal) {}
   for (var i = 0; i < total; i++) {
     var sequence = null;
     try { sequence = app.project.sequences[i]; } catch (eSequence) {}
-    if (!sequence || sequence === targetSequence) continue;
+    if (!sequence) continue;
+    var sequenceId = "";
+    var projectNodeId = "";
+    try { sequenceId = String(sequence.sequenceID || ""); } catch (eSequenceId) {}
+    try { projectNodeId = String(sequence.projectItem ? (sequence.projectItem.nodeId || "") : ""); } catch (eProjectNodeId) {}
+    if (
+      sequence === targetSequence ||
+      (targetSequenceId && sequenceId === targetSequenceId) ||
+      (targetProjectNodeId && projectNodeId === targetProjectNodeId)
+    ) continue;
     try { used[String(sequence.name || "").toLowerCase()] = true; } catch (eName) {}
   }
   if (!used[cleanBase.toLowerCase()]) return cleanBase;

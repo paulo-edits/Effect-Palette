@@ -620,3 +620,12 @@ def test_native_nest_renames_timeline_instances_by_project_item():
     assert "function _renameNestedSequenceInstances" in host_source
     assert "clip.name = finalName" in host_source
     assert 'instances=" + renamedInstances' in host_source
+
+
+def test_native_nest_unique_name_excludes_target_by_stable_ids():
+    host_source = (app.APP_DIR / "scripts" / "host.jsx").read_text(encoding="utf-8")
+
+    assert "targetSequenceId" in host_source
+    assert "targetProjectNodeId" in host_source
+    assert "sequenceId === targetSequenceId" in host_source
+    assert "projectNodeId === targetProjectNodeId" in host_source
