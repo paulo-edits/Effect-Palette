@@ -312,6 +312,22 @@ def clear_recent_actions() -> None:
     _save_settings_data(data)
 
 
+def build_recent_action_items(limit: int = 7) -> tuple[dict, ...]:
+    recent = load_recent_actions()
+    if not recent:
+        return ()
+    items = []
+    for entry in recent[:limit]:
+        items.append({
+            "name": str(entry.get("name", "")),
+            "category": "Recentes",
+            "type": "history_action",
+            "action": "execute_recent",
+            "productAction": dict(entry["action"]),
+        })
+    return tuple(items)
+
+
 def startup_registry_enabled() -> bool:
     if not IS_WINDOWS or winreg is None:
         return False
@@ -574,13 +590,6 @@ TIMELINE_ACTIONS = [
         "category": "Timeline",
         "type": "timeline_action",
         "action": "nest",
-    },
-    {
-        "name": tr("repeat_last_action"),
-        "searchText": "Repeat last action Repetir ultima acao",
-        "category": "FX.palette",
-        "type": "history_action",
-        "action": "repeat_last_action",
     },
 ]
 
@@ -3931,6 +3940,10 @@ class EffectPalette:
             type_label = "Action"
             icon_kind = "action"
             subtitle = effect.get("category", "Timeline")
+        elif item_type == "history_action":
+            type_label = "Recent"
+            icon_kind = "action"
+            subtitle = effect.get("category", "Recentes")
         elif is_favorite:
             type_label = "Favorite"
             icon_kind = "favorite"
@@ -4103,10 +4116,17 @@ class EffectPalette:
             )
         else:
             query, self._current_result_set = self._resolve_query_state()
+            if not query:
+                items = build_recent_action_items()
+                self._current_result_set = SearchResultSet(
+                    items=items,
+                    match_infos=tuple(MatchInfo(score=0.0, ranges=()) for _ in items),
+                    total_count=len(items), visible_count=len(items), query="",
+                )
         perf.mark("search")
         self._current_results = list(self._current_result_set.items)
 
-        if not query and label_filter is None:
+        if not query and label_filter is None and not self._current_results:
             self._current_row_models = []
             self.results_controller.clear()
             self._stable_results_width = self._min_window_width
@@ -4335,6 +4355,11 @@ class EffectPalette:
 
         if effect.get("type") == "history_action" and effect.get("action") == "repeat_last_action":
             if execute_configured_hotkey_action(self, {"type": "repeat_last_action"}):
+                self.hide()
+            return
+        if effect.get("type") == "history_action" and effect.get("action") == "execute_recent":
+            action = effect.get("productAction")
+            if isinstance(action, dict) and execute_configured_hotkey_action(self, action):
                 self.hide()
             return
 
@@ -4997,6 +5022,7 @@ class EffectPalette:
         self._apply_window_geometry(alpha=0.0, y_offset=-12)
         self.root.deiconify()
         self.root.update_idletasks()
+        self._refresh_list(settled_pass=True)
         if should_focus_on_invocation(not self._has_shown_once):
             self.root.after_idle(lambda m=OPEN_FOCUS_ATTEMPTS: self._force_focus_attempt(0, m))
             self.root.after(140, lambda m=OPEN_FOCUS_ATTEMPTS: self._force_focus_attempt(0, m))
@@ -5660,7 +5686,6 @@ if HAS_QT:
             system_category = "FX.palette"
             self._append_action(self._text("Abrir FX.palette", "Open FX.palette"), system_category, {"type": "open_search", "query": ""})
             self._append_action(self._text("Criar sequência aninhada", "Create nested sequence"), system_category, {"type": "nest"})
-            self._append_action(tr("repeat_last_action"), system_category, {"type": "repeat_last_action"})
             self._append_action(tr("label_select_group"), self._text("Labels", "Labels"), {"type": "select_label_group"})
             for label in load_premiere_label_preferences():
                 self._append_action(str(label["name"]), self._text("Labels", "Labels"),
@@ -6122,32 +6147,6 @@ if HAS_QT:
             aliases_layout.addLayout(alias_buttons)
             self.tabs.addTab(aliases, self._text("Aliases", "Aliases"))
 
-            recent = QtWidgets.QWidget()
-            recent_layout = QtWidgets.QVBoxLayout(recent)
-            recent_layout.setContentsMargins(18, 18, 18, 18)
-            recent_layout.addWidget(QtWidgets.QLabel(self._text(
-                "Somente ações confirmadas são registradas; o texto pesquisado nunca é salvo.",
-                "Only confirmed actions are recorded; typed search text is never saved.",
-            )))
-            self.recent_tree = QtWidgets.QTreeWidget()
-            self.recent_tree.setHeaderLabels((self._text("Ação", "Action"), self._text("Quando", "When"), self._text("Confirmação", "Confirmation")))
-            self.recent_tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-            self.recent_tree.header().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-            self.recent_tree.header().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-            self.recent_tree.itemDoubleClicked.connect(lambda *_args: self._repeat_selected_recent())
-            recent_layout.addWidget(self.recent_tree, 1)
-            recent_buttons = QtWidgets.QHBoxLayout()
-            repeat_recent = QtWidgets.QPushButton(self._text("Repetir selecionada", "Repeat selected"))
-            clear_recent = QtWidgets.QPushButton(self._text("Limpar histórico", "Clear history"))
-            repeat_recent.clicked.connect(self._repeat_selected_recent)
-            clear_recent.clicked.connect(self._clear_recent)
-            recent_buttons.addWidget(repeat_recent)
-            recent_buttons.addWidget(clear_recent)
-            recent_buttons.addStretch(1)
-            recent_layout.addLayout(recent_buttons)
-            self.tabs.addTab(recent, self._text("Recentes", "Recent"))
-            self._refresh_recent()
-
             diagnostics = QtWidgets.QWidget()
             diagnostics_layout = QtWidgets.QVBoxLayout(diagnostics)
             diagnostics_layout.setContentsMargins(18, 18, 18, 18)
@@ -6238,28 +6237,6 @@ if HAS_QT:
                 if alias or target:
                     entries.append({"alias": alias, "target": target})
             return entries
-
-        def _refresh_recent(self):
-            self.recent_tree.clear()
-            for entry in load_recent_actions():
-                timestamp = float(entry.get("timestamp", 0) or 0)
-                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp)) if timestamp else "—"
-                confirmation = str(entry.get("confirmedBy", "")).replace("native_dispatch", "Windows").replace("cep", "CEP")
-                item = QtWidgets.QTreeWidgetItem((str(entry.get("name", "")), when, confirmation))
-                item.setData(0, QtCore.Qt.ItemDataRole.UserRole, entry.get("action", {}))
-                self.recent_tree.addTopLevelItem(item)
-
-        def _repeat_selected_recent(self):
-            item = self.recent_tree.currentItem()
-            if item is None:
-                return
-            action = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
-            if isinstance(action, dict) and execute_configured_hotkey_action(self.palette, action):
-                self.close()
-
-        def _clear_recent(self):
-            clear_recent_actions()
-            self._refresh_recent()
 
         def _diagnostic_row(self, diagnostic: dict):
             healthy = diagnostic["healthy"]
@@ -6722,8 +6699,15 @@ if HAS_QT:
                     self._active_category = slash_category
                     self._update_category_buttons()
                 self._current_result_set = self.loader.search(query, type_filters=self._resolve_type_filters())
+                if not query:
+                    items = build_recent_action_items()
+                    self._current_result_set = SearchResultSet(
+                        items=items,
+                        match_infos=tuple(MatchInfo(score=0.0, ranges=()) for _ in items),
+                        total_count=len(items), visible_count=len(items), query="",
+                    )
             self._current_results = list(self._current_result_set.items)
-            if not query and label_filter is None:
+            if not query and label_filter is None and not self._current_results:
                 self._cancel_render_chunk()
                 self._current_row_models = []
                 self._row_widgets = []
@@ -7166,6 +7150,11 @@ if HAS_QT:
                 if execute_configured_hotkey_action(self, {"type": "repeat_last_action"}):
                     self.hide()
                 return
+            if effect.get("type") == "history_action" and effect.get("action") == "execute_recent":
+                action = effect.get("productAction")
+                if isinstance(action, dict) and execute_configured_hotkey_action(self, action):
+                    self.hide()
+                return
             if effect.get("type") == "timeline_action" and effect.get("action") == "nest":
                 self._show_nest_options(effect)
                 return
@@ -7406,6 +7395,7 @@ if HAS_QT:
             self._anchor_window_to_pointer()
             self.window.setWindowOpacity(0.92)
             self.window.show()
+            self._refresh_list()
             apply_windows_11_window_effects(self._window_hwnd())
             target_geometry = self.window.geometry()
             self.window.setGeometry(target_geometry.translated(0, 10))

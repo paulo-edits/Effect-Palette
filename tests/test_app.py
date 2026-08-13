@@ -556,3 +556,14 @@ def test_repeat_last_action_uses_saved_product_action(tmp_path, monkeypatch):
 
     assert app.execute_configured_hotkey_action(palette, {"type": "repeat_last_action"}) is True
     assert calls == [{"name": "Gaussian Blur", "type": "video"}]
+
+
+def test_recent_action_items_are_ready_for_empty_palette(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "SETTINGS_FILE", tmp_path / "settings.json")
+    app.record_successful_action({"name": "Gaussian Blur", "type": "video"}, confirmed_by="cep")
+
+    items = app.build_recent_action_items()
+
+    assert items[0]["name"] == "Gaussian Blur"
+    assert items[0]["action"] == "execute_recent"
+    assert items[0]["productAction"] == {"type": "apply_search", "query": "Gaussian Blur"}
